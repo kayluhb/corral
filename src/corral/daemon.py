@@ -272,7 +272,8 @@ class Daemon:
         op = message.get("op")
         iterm_id = str(message.get("iterm_id", ""))
         if op == "ping":
-            iterm = not self.app.connection.websocket.closed
+            websocket = self.app.connection.websocket
+            iterm = websocket is not None and not websocket.closed
             return {"ok": True, "version": self.version, "iterm": iterm}
         if op == "explain":
             return self.explain(iterm_id)
@@ -326,10 +327,7 @@ class Daemon:
                 update = await monitor.async_get_next_update()
                 if update.application_active is not None:
                     self.app_active = update.application_active.application_active
-                try:
-                    await self.tick()
-                except Exception as exc:
-                    print(f"corral focus error: {exc!r}")
+                await guarded_tick(self)  # a reply lost to a dropped connection must not hang us
 
     async def watch_terminations(self, connection: iterm2.Connection) -> None:
         async with iterm2.SessionTerminationMonitor(connection) as monitor:

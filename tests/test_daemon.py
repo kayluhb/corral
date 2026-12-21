@@ -496,6 +496,8 @@ def test_ping_reports_a_lost_iterm_connection():
     d = daemon.Daemon(app)
     app.connection.websocket.closed = True  # iTerm quit or restarted
     assert control(d, {"op": "ping"})["iterm"] is False
+    app.connection.websocket = None  # never connected
+    assert control(d, {"op": "ping"})["iterm"] is False
 
 
 def test_a_hung_tick_times_out_and_frees_the_lock(monkeypatch, capsys):
@@ -512,6 +514,36 @@ def test_a_hung_tick_times_out_and_frees_the_lock(monkeypatch, capsys):
 
     asyncio.run(go())
     assert "TimeoutError" in capsys.readouterr().out
+
+
+def test_focus_updates_tick_through_the_guarded_path(monkeypatch):
+    d = daemon.Daemon(FakeApp([FakeSession("A")], current="A"))
+    guarded = []
+
+    async def record_guarded(daemon_):
+        guarded.append(daemon_)
+
+    class FakeMonitor:
+        def __init__(self, connection):
+            self.updates = 0
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *exc):
+            return False
+
+        async def async_get_next_update(self):
+            self.updates += 1
+            if self.updates > 1:
+                raise asyncio.CancelledError
+            return type("Update", (), {"application_active": None})()
+
+    monkeypatch.setattr(daemon, "guarded_tick", record_guarded)
+    monkeypatch.setattr(daemon.iterm2, "FocusMonitor", FakeMonitor)
+    with pytest.raises(asyncio.CancelledError):
+        asyncio.run(d.watch_focus(object()))
+    assert guarded == [d]  # a hung focus tick times out like a hung poll tick, freeing the lock
 
 
 def test_explain_reports_what_iterm_says_about_the_session():
