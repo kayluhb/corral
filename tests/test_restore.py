@@ -1,5 +1,6 @@
 import shlex
 import subprocess
+from typing import ClassVar
 
 import pytest
 
@@ -272,11 +273,37 @@ TWO_WINDOWS = [
 ]
 
 
+class FakeSession:
+    """Holds the profile values set on it; raises error instead when given one."""
+
+    def __init__(self, error=None):
+        self.error = error
+        self.values = {}
+
+    async def async_set_profile_properties(self, profile):
+        if self.error:
+            raise self.error
+        self.values.update(profile.values)
+
+
+class FakeTab:
+    opened: ClassVar[dict] = {}  # by command
+
+    def __init__(self, command):
+        self.current_session = FakeSession()
+        FakeTab.opened[command] = self
+
+
+CLEARED = {"Custom Command": '"No"', "Command": '""'}
+
+
 def fake_iterm2(monkeypatch, fail_on=None):
     """Record what open_windows asks iTerm for; raise OSError when asked for fail_on."""
     import asyncio
     import sys
     import types
+
+    import iterm2 as real
 
     calls = []
 
@@ -289,10 +316,13 @@ def fake_iterm2(monkeypatch, fail_on=None):
         @staticmethod
         async def async_create(connection, command):
             call("window", command)
-            return Window()
+            window = Window()
+            window.current_tab = FakeTab(command)
+            return window
 
         async def async_create_tab(self, command):
             call("tab", command)
+            return FakeTab(command)
 
     async def async_get_app(connection):
         pass
@@ -304,7 +334,12 @@ def fake_iterm2(monkeypatch, fail_on=None):
             sys.exit(1)
 
     iterm2 = types.SimpleNamespace(
-        Window=Window, async_get_app=async_get_app, run_until_complete=run_until_complete
+        Window=Window,
+        async_get_app=async_get_app,
+        run_until_complete=run_until_complete,
+        LocalWriteOnlyProfile=real.LocalWriteOnlyProfile,
+        Profile=real.Profile,
+        RPCException=real.RPCException,
     )
     monkeypatch.setitem(sys.modules, "iterm2", iterm2)
     monkeypatch.setattr(restore, "tab_command", lambda claude_id, cwd, shell: claude_id)
@@ -315,6 +350,27 @@ def test_open_windows_starts_each_window_then_adds_its_tabs(monkeypatch):
     calls = fake_iterm2(monkeypatch)
     restore.open_windows(TWO_WINDOWS)
     assert calls == [("window", "a1"), ("tab", "a2"), ("window", "b1")]
+
+
+def test_open_windows_leaves_no_command_for_new_tabs_to_copy(monkeypatch):
+    # iTerm's New Tab with Current Profile would run it again: a second claude, same session.
+    monkeypatch.setattr(FakeTab, "opened", {})
+    fake_iterm2(monkeypatch)
+    restore.open_windows(TWO_WINDOWS)
+    values = {command: tab.current_session.values for command, tab in FakeTab.opened.items()}
+    assert values == {"a1": CLEARED, "a2": CLEARED, "b1": CLEARED}
+
+
+def test_forget_command_ignores_a_tab_that_already_closed():
+    import asyncio
+
+    import iterm2
+
+    asyncio.run(restore.forget_command(None))
+    asyncio.run(restore.forget_command(FakeTab("x")))
+    closed = FakeTab("y")
+    closed.current_session = FakeSession(iterm2.RPCException("SESSION_NOT_FOUND"))
+    asyncio.run(restore.forget_command(closed))
 
 
 def test_open_windows_counts_what_opened_before_iterm_failed(monkeypatch):

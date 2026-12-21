@@ -204,6 +204,7 @@ def open_tab_next_to_you(command: str) -> str:
             tab = await window.async_create_tab(command=command)
         if tab is not None and tab.current_session is not None:
             result.append(tab.current_session.session_id)
+            await restore.forget_command(tab)
 
     try:
         iterm2.run_until_complete(run)

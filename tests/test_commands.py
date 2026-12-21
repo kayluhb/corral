@@ -4,7 +4,7 @@ import time
 
 import pytest
 
-from corral import commands, control, launcher, store
+from corral import commands, control, launcher, restore, store
 from corral.state import DONE, IDLE, WAITING, WORKING, Session
 
 A = "AAAA1111-0000-0000-0000-000000000000"
@@ -333,6 +333,34 @@ def test_open_tab_reports_an_unreachable_iterm(monkeypatch):
     monkeypatch.setattr(iterm2, "run_until_complete", refuse)
     with pytest.raises(commands.CommandError, match="iTerm"):
         commands.open_tab_next_to_you("true")
+
+
+def test_open_tab_leaves_no_command_for_new_tabs_to_copy(monkeypatch):
+    import asyncio
+    import types
+
+    import iterm2
+
+    forgotten = []
+    tab = types.SimpleNamespace(current_session=types.SimpleNamespace(session_id=A))
+
+    class Window:
+        async def async_create_tab(self, command):
+            return tab
+
+    async def get_app(connection):
+        return types.SimpleNamespace(
+            get_session_by_id=lambda i: None, current_terminal_window=Window()
+        )
+
+    async def forget(opened):
+        forgotten.append(opened)
+
+    monkeypatch.setattr(iterm2, "async_get_app", get_app)
+    monkeypatch.setattr(iterm2, "run_until_complete", lambda main: asyncio.run(main(None)))
+    monkeypatch.setattr(restore, "forget_command", forget)
+    assert commands.open_tab_next_to_you("true") == A
+    assert forgotten == [tab]
 
 
 def test_new_with_a_prompt_returns_once_its_turn_starts(tmp_path):
