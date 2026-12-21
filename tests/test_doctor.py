@@ -28,6 +28,8 @@ def test_hook_events_match_what_install_merges():
         "Notification",
         "PermissionRequest",
         "Stop",
+        "StopFailure",
+        "Interrupt",
         "SessionEnd",
     }
 

@@ -366,6 +366,20 @@ def test_follows_iterm_status_when_it_reports_one():
     assert a.injected and b"needs you" in a.injected[0]
 
 
+def test_iterm_error_status_is_waiting_until_the_next_prompt():
+    a, b = FakeSession("A"), FakeSession("B")
+    d = daemon.Daemon(FakeApp([a, b], current="B"))
+    put("A", WORKING)
+    a.status = WORKING
+    tick(d)
+    a.status = "error"  # the turn ended with an API error
+    tick(d)
+    assert store.read("A").state == WAITING
+    put("A", WORKING)  # you sent another prompt; iTerm hasn't noticed yet
+    tick(d)
+    assert store.read("A").state == WORKING
+
+
 def test_keeps_its_own_state_without_iterm_status():
     a, b = FakeSession("A"), FakeSession("B")
     d = daemon.Daemon(FakeApp([a, b], current="B"))

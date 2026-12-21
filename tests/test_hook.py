@@ -109,6 +109,19 @@ def test_idle_prompt_clears_interrupted_working():
     assert store.read("0F3A-99").state == IDLE
 
 
+def test_denied_permission_prompt_clears_waiting():
+    hook.handle(ev("PermissionRequest"), ITERM, 1.0)
+    denied = ev("Interrupt", source="user", reason="permission_denied", via="terminal")
+    hook.handle(denied, ITERM, 2.0)
+    assert store.read("0F3A-99").state == IDLE
+
+
+def test_denied_subagent_permission_prompt_clears_waiting():
+    hook.handle(ev("PermissionRequest", agent_id="sub1"), ITERM, 1.0)
+    hook.handle(ev("Interrupt", source="user", reason="permission_denied"), ITERM, 2.0)
+    assert store.read("0F3A-99").state == IDLE
+
+
 def test_subagent_post_tool_use_keeps_main_session_waiting():
     hook.handle(ev("PermissionRequest"), ITERM, 1.0)
     hook.handle(ev("PostToolUse", agent_id="sub1"), ITERM, 2.0)

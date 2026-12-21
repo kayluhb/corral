@@ -20,6 +20,7 @@ POLL_SECONDS = 0.5
 PICK_TIMEOUT = 600
 TICK_TIMEOUT = 10  # an iTerm reply lost to a dropped connection must not hang the daemon
 SUBMIT_DELAY = 0.1  # seconds between a sent prompt's paste and its Enter, so claude takes both
+ITERM_ERROR = "error"  # iTerm's status when an API error ended the turn; corral has no such state
 CORRAL_BIN = os.environ.get("CORRAL_BIN", os.path.expanduser("~/.local/bin/corral"))
 COLORS = {
     state.WAITING: iterm2.Color(230, 60, 60),
@@ -179,6 +180,8 @@ class Daemon:
         """
         session = self.app.get_session_by_id(s.iterm_id)
         status = await session.async_get_variable("status") if session else None
+        if status == ITERM_ERROR:
+            status = state.WAITING
         if status not in state.PRIORITY:
             self.iterm_status.pop(s.iterm_id, None)
             return s

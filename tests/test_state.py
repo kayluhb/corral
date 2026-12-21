@@ -17,6 +17,16 @@ def test_target_state_lifecycle():
     assert state.target_state({"hook_event_name": "SessionEnd"}) == state.DELETE
 
 
+def test_target_state_interrupted_turn_is_idle():
+    # Esc, or denying a permission prompt; Stop doesn't fire for either.
+    assert state.target_state({"hook_event_name": "Interrupt"}) == IDLE
+
+
+def test_target_state_turn_ended_by_an_api_error_is_waiting():
+    # Fires instead of Stop; the turn is unfinished, so it needs you.
+    assert state.target_state({"hook_event_name": "StopFailure"}) == WAITING
+
+
 def test_target_state_permission_request_is_waiting():
     # Fires as the prompt appears; the permission_prompt Notification comes much later.
     assert state.target_state({"hook_event_name": "PermissionRequest"}) == WAITING
@@ -43,7 +53,7 @@ def test_target_state_unknown_event_ignored():
 
 
 def test_subagent_lifecycle_events_ignored_but_notifications_kept():
-    for name in ("SessionStart", "Stop", "SessionEnd"):
+    for name in ("SessionStart", "Stop", "StopFailure", "Interrupt", "SessionEnd"):
         assert state.target_state({"hook_event_name": name, "agent_id": "x"}) is None
     ev = {
         "hook_event_name": "Notification",
