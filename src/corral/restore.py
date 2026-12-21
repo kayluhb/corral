@@ -9,6 +9,7 @@ history instead. Sessions reopen into one new window per window they were in.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import os
 import shlex
@@ -17,8 +18,12 @@ import tempfile
 import time
 from collections.abc import Iterable
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from corral import pick, state, store
+
+if TYPE_CHECKING:
+    import iterm2
 
 KEEP_SECONDS = 7 * 24 * 3600
 BATCH_SECONDS = 30  # sessions last seen within this of the newest stopped together
@@ -123,6 +128,23 @@ def login_shell(command: str, shell: str) -> str:
     """
     inner = f"{command}; exec {shlex.quote(shell)} -l"
     return f"{shlex.quote(shell)} -lic {shlex.quote(inner)}"
+
+
+async def forget_command(tab: iterm2.Tab | None) -> None:
+    """Clear a started tab's command, so tabs copied from it open a plain shell.
+
+    iTerm keeps the command in the tab's own profile, which New Tab with Current Profile copies.
+    """
+    import iterm2
+
+    session = tab.current_session if tab else None
+    if session is None:
+        return
+    profile = iterm2.LocalWriteOnlyProfile()
+    profile.set_use_custom_command(iterm2.Profile.USE_CUSTOM_COMMAND_DISABLED)
+    profile.set_command("")
+    with contextlib.suppress(iterm2.RPCException):  # the tab already closed
+        await session.async_set_profile_properties(profile)
 
 
 def load() -> dict:
@@ -244,9 +266,11 @@ def open_windows(windows: list[list[tuple[str, dict]]]) -> None:
                     if window is None:
                         window = await iterm2.Window.async_create(connection, command=command)
                         windows_opened += 1
+                        tab = window.current_tab if window else None
                     else:
-                        await window.async_create_tab(command=command)
+                        tab = await window.async_create_tab(command=command)
                     sessions += 1
+                    await forget_command(tab)
         except Exception as exc:
             if not sessions:
                 raise

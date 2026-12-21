@@ -1,5 +1,12 @@
 # Changelog
 
+## [Unreleased]
+
+### Fixed
+
+- iTerm's New Tab with Current Profile opens a shell from a tab that `corral restore` or
+  `corral new` opened, instead of starting that tab's claude again.
+
 ## [1.1.1] - 2026-10-20
 
 ### Changed
