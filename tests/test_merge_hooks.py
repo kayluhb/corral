@@ -11,6 +11,8 @@ EVENTS = [
     "Notification",
     "PermissionRequest",
     "Stop",
+    "StopFailure",
+    "Interrupt",
     "SessionEnd",
 ]
 NOTIFICATION_MATCHER = (

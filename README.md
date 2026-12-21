@@ -126,7 +126,7 @@ one at a time, aren't included, and neither is anything still running.
 
 | State | Icon | Tab colour | Meaning |
 |---|---|---|---|
-| waiting | ✋ | red | Permission prompt, question or agent input needed |
+| waiting | ✋ | red | Permission prompt, question or agent input needed, or an API error ended the turn |
 | working | 🟠 | none | Prompt submitted or tool running |
 | done | 🟢 | green | Claude finished. Becomes idle once you focus the tab |
 | idle | ⚪ | none | Session open, nothing pending |
@@ -181,7 +181,7 @@ missing. For one session that looks wrong, run `corral explain <session>`.
 
 ## Known limitations
 
-- If you deny a permission prompt, the session stays "waiting" until Claude's next event. That is usually Stop, after which it shows as done.
+- Before Claude Code 2.1.335, if you deny a permission prompt or press Esc, corral's own hooks don't notice until Claude's next event.
 - A claude that is killed without a SessionEnd keeps a stale state until its tab closes or a new claude starts there.
 - On the tab you're in, corral sets "no custom tab colour", which overrides any custom tab colour in your profile.
 - The hook takes about 30ms per call and runs on every tool use.

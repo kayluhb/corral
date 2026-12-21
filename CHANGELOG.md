@@ -4,6 +4,10 @@
 
 ### Fixed
 
+- A session whose turn ended with an API error shows as waiting instead of staying working.
+- Denying a permission prompt or pressing Esc makes the session idle straight away without
+  iTerm's Claude Code integration too. Needs Claude Code 2.1.335 or later. Run `./install.sh`
+  again to add the new hooks.
 - iTerm's New Tab with Current Profile opens a shell from a tab that `corral restore` or
   `corral new` opened, instead of starting that tab's claude again.
 

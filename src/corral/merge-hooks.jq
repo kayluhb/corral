@@ -24,5 +24,7 @@ def retire($event):
 | add("Notification"; "permission_prompt|elicitation_dialog|elicitation_url_dialog|agent_needs_input|idle_prompt")
 | add("PermissionRequest"; null)
 | add("Stop"; null)
+| add("StopFailure"; null)
+| add("Interrupt"; null)
 | add("SessionEnd"; null)
 | retire("PreToolUse")

@@ -25,7 +25,7 @@ SUMMARY_STATES = (WAITING, WORKING, DONE)
 WAITING_NOTIFICATIONS = frozenset(
     {"permission_prompt", "elicitation_dialog", "elicitation_url_dialog", "agent_needs_input"}
 )
-LIFECYCLE_EVENTS = frozenset({"SessionStart", "Stop", "SessionEnd"})
+LIFECYCLE_EVENTS = frozenset({"SessionStart", "Stop", "StopFailure", "Interrupt", "SessionEnd"})
 PROMPT_LIMIT = 80
 
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
@@ -52,7 +52,9 @@ def target_state(event: dict) -> str | None:
         return IDLE
     if name in ("UserPromptSubmit", "PostToolUse"):
         return WORKING
-    if name == "PermissionRequest":
+    if name == "Interrupt":  # Esc or a denied permission prompt; Stop doesn't fire
+        return IDLE
+    if name in ("PermissionRequest", "StopFailure"):  # StopFailure: an API error ended the turn
         return WAITING
     if name == "Notification":
         kind = event.get("notification_type")
