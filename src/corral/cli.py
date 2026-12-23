@@ -39,6 +39,7 @@ def main() -> None:
     p.add_argument("--pick", action="store_true", help="choose from the last week's sessions")
     sub.add_parser("settings", help="change corral's settings (arrow-key menu)")
     sub.add_parser("setup", help="add the corral status bar item and hotkeys to iTerm")
+    sub.add_parser("uninstall", help="remove corral's hooks, iTerm items, daemon and files")
     args = parser.parse_args()
     if args.command == "pick":
         only = set(filter(None, args.only.split(","))) if args.only is not None else None
@@ -62,6 +63,10 @@ def main() -> None:
         from corral import doctor
 
         sys.exit(doctor.run())
+    if args.command == "uninstall":
+        from corral import uninstall
+
+        sys.exit(uninstall.run())
     if args.command == "settings":
         sys.exit(settings.menu())
     if args.command in (None, "restore"):
