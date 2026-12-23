@@ -10,6 +10,7 @@
   again to add the new hooks.
 - iTerm's New Tab with Current Profile opens a shell from a tab that `corral restore` or
   `corral new` opened, instead of starting that tab's claude again.
+- A tab with its own colour gets it back after corral's red or green, instead of losing it.
 
 ## [1.1.1] - 2026-10-20
 
