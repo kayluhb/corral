@@ -20,8 +20,8 @@ claude tabs. Nothing replaces your tabs or needs clicking.
 ## Requirements
 
 - macOS with iTerm2. iTerm2 3.7 or later is optional; see [States](#states).
-- [uv](https://docs.astral.sh/uv/) and `jq`. The install script installs `fzf` with Homebrew if
-  it's missing.
+- `jq`. The install script installs `fzf` and [uv](https://docs.astral.sh/uv/) with Homebrew if
+  they're missing.
 - Claude Code.
 
 ## Install

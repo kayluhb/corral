@@ -11,6 +11,9 @@
 - iTerm's New Tab with Current Profile opens a shell from a tab that `corral restore` or
   `corral new` opened, instead of starting that tab's claude again.
 - A tab with its own colour gets it back after corral's red or green, instead of losing it.
+- `install.sh` installs `uv` with Homebrew if it's missing, instead of failing partway.
+- `install.sh` no longer crashes when iTerm's key bindings were never changed. It keeps iTerm's
+  default bindings and adds corral's.
 
 ## [1.1.1] - 2026-10-20
 
