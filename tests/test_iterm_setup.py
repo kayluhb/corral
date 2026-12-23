@@ -1,6 +1,7 @@
 import base64
 
 import iterm2
+import pytest
 from iterm2 import api_pb2
 
 from corral import iterm_setup
@@ -90,6 +91,16 @@ def test_add_bindings_never_overwrites_a_taken_key():
     keymap, skipped = iterm_setup.add_bindings(taken)
     assert keymap[key] == {"Action": 12, "Text": "x"}
     assert len(skipped) == 1
+
+
+@pytest.mark.parametrize("raw", ["null", ""])
+def test_load_keymap_starts_from_iterm_defaults_when_never_saved(monkeypatch, raw):
+    monkeypatch.setattr(iterm_setup, "_default_keymap", lambda: SHIFT_ENTER)
+    assert iterm_setup.load_keymap(raw) == SHIFT_ENTER
+
+
+def test_load_keymap_keeps_a_saved_map_even_if_empty():
+    assert iterm_setup.load_keymap("{}") == {}
 
 
 def test_hotkeys_are_cmd_j_cmd_shift_j_cmd_p():

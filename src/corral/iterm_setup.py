@@ -9,6 +9,9 @@ from __future__ import annotations
 import base64
 import copy
 import json
+import plistlib
+import subprocess
+from pathlib import Path
 
 import iterm2
 from iterm2 import rpc
@@ -89,6 +92,23 @@ def add_bindings(keymap: dict) -> tuple[dict, list[str]]:
     return keymap, skipped
 
 
+def _default_keymap() -> dict:
+    """The key bindings iTerm uses until GlobalKeyMap is first saved."""
+    script = 'POSIX path of (path to application id "com.googlecode.iterm2")'
+    result = subprocess.run(["osascript", "-e", script], capture_output=True, text=True, check=True)
+    app = Path(result.stdout.strip())
+    return plistlib.loads((app / "Contents/Resources/DefaultGlobalKeyMap.plist").read_bytes())
+
+
+def load_keymap(raw: str) -> dict:
+    """Parse the GlobalKeyMap preference; iTerm sends "null" when it was never saved.
+
+    Saving replaces iTerm's defaults, so start from them or ⌘← and ⌃Tab stop working.
+    """
+    keymap = json.loads(raw) if raw else None
+    return _default_keymap() if keymap is None else keymap
+
+
 async def _setup(connection: iterm2.Connection) -> None:
     partial = await iterm2.PartialProfile.async_get_default(connection)
     profile = await partial.async_get_full_profile()
@@ -100,7 +120,7 @@ async def _setup(connection: iterm2.Connection) -> None:
 
     proto = await rpc.async_get_preference(connection, "GlobalKeyMap")
     raw = proto.preferences_response.results[0].get_preference_result.json_value
-    keymap, skipped = add_bindings(json.loads(raw) if raw else {})
+    keymap, skipped = add_bindings(load_keymap(raw))
     await rpc.async_set_preference(connection, "GlobalKeyMap", json.dumps(keymap))
     for invocation, label in LABELS.items():
         note = "  (key already taken — bind it yourself)" if invocation in skipped else ""

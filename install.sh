@@ -16,6 +16,7 @@ LOG="$HOME/Library/Logs/corral.log"
 OLD_SHIM="$HOME/Library/Application Support/iTerm2/Scripts/AutoLaunch/corral.py"
 
 command -v fzf >/dev/null || brew install fzf
+command -v uv >/dev/null || brew install uv
 command -v jq >/dev/null || { echo "jq is required"; exit 1; }
 
 echo "==> Installing corral CLI, hook and daemon"
