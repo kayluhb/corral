@@ -164,14 +164,17 @@ override the location. The daemon logs to `~/Library/Logs/corral.log`. Set
 ## Uninstall
 
 ```sh
+corral uninstall
 uv tool uninstall corral
-pkill -f "corral.cli daemon"
-rm -rf ~/.local/state/corral
 ```
 
-Remove the corral status bar item and the three hotkeys in iTerm2 Settings.
-Then remove the hook entries whose command is `corral-hook` from `~/.claude/settings.json`,
-or restore `settings.json.corral-bak`.
+Run it from an iTerm2 tab, then restart running `claude` sessions. `corral uninstall` removes
+corral's hooks from `~/.claude/settings.json`, its status bar item and hotkeys from iTerm2, the
+daemon, and corral's state, settings and log files. Your other hooks and key bindings stay.
+
+It keeps `uv`, `fzf`, iTerm2's Python API setting and the git status bar item, because you may
+use them without corral. It also keeps `settings.json.corral-bak`. Don't restore that file unless
+you want to lose every Claude Code setting you changed since you installed corral.
 
 ## Troubleshooting
 

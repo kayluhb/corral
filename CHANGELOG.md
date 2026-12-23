@@ -2,6 +2,11 @@
 
 ## [Unreleased]
 
+### Added
+
+- `corral uninstall` removes corral's hooks, status bar item, hotkeys, daemon and files, and
+  leaves your other settings alone.
+
 ### Fixed
 
 - A session whose turn ended with an API error shows as waiting instead of staying working.

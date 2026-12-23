@@ -107,6 +107,46 @@ async def _setup(connection: iterm2.Connection) -> None:
         print(f"hotkey: {label}  {invocation}{note}")
 
 
+def remove_component(layout: dict) -> dict:
+    components = [c for c in layout.get("components", []) if not _is_corral(c)]
+    return {**layout, "components": components}
+
+
+def remove_bindings(keymap: dict) -> dict:
+    """The keymap without corral's functions, whichever keys they are on."""
+    functions = {invocation.partition("(")[0] for invocation in LABELS}
+
+    def is_corral(entry: dict) -> bool:
+        return entry.get("Action") == 60 and entry.get("Text", "").partition("(")[0] in functions
+
+    return {key: entry for key, entry in keymap.items() if not is_corral(entry)}
+
+
+async def _remove(connection: iterm2.Connection) -> None:
+    # Every profile: the default may have changed, or been copied, since setup.
+    properties = ["Guid", "Name", "Status Bar Layout"]
+    for profile in await iterm2.PartialProfile.async_query(connection, properties=properties):
+        layout = profile._simple_get("Status Bar Layout")
+        if not layout or (cleaned := remove_component(layout)) == layout:
+            continue
+        await profile._async_simple_set("Status Bar Layout", cleaned)
+        if not cleaned["components"]:
+            await profile.async_set_status_bar_enabled(False)
+        print(f"status bar: removed corral from profile {profile.name!r}")
+
+    proto = await rpc.async_get_preference(connection, "GlobalKeyMap")
+    raw = proto.preferences_response.results[0].get_preference_result.json_value
+    keymap = (json.loads(raw) if raw else None) or {}  # null when never saved
+    cleaned = remove_bindings(keymap)
+    if cleaned != keymap:
+        await rpc.async_set_preference(connection, "GlobalKeyMap", json.dumps(cleaned))
+    print(f"hotkeys: removed {len(keymap) - len(cleaned)}")
+
+
+def remove() -> None:
+    iterm2.run_until_complete(_remove)
+
+
 def main() -> None:
     iterm2.run_until_complete(_setup)
 
