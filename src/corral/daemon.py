@@ -32,6 +32,10 @@ CURRENT_SESSION = iterm2.Reference("id")  # RPC arg bound to the invoking sessio
 TAB_TITLE = "{icon} \\(currentSession.presentationName)"
 
 
+def rgb(colour: iterm2.Color) -> tuple[int, int, int]:
+    return round(colour.red), round(colour.green), round(colour.blue)
+
+
 class Daemon:
     def __init__(self, app: iterm2.App) -> None:
         self.app = app
@@ -39,6 +43,7 @@ class Daemon:
         self.known: dict[str, str] = {}  # iterm_id -> last seen state
         self.iterm_status: dict[str, str] = {}  # iterm_id -> last status iTerm reported
         self.painted: dict[str, str | None] = {}  # iterm_id -> colour key applied
+        self.own_colours: dict[str, iterm2.Color | None] = {}  # iterm_id -> colour to restore
         self.titled: dict[str, str] = {}  # tab_id -> title applied ("" = iTerm's default)
         self.summary = state.summary([])
         self.sessions: list[state.Session] = []
@@ -206,13 +211,24 @@ class Daemon:
         session = self.app.get_session_by_id(iterm_id)
         if session is None:
             self.painted.pop(iterm_id, None)
+            self.own_colours.pop(iterm_id, None)
             return
+        if self.painted.get(iterm_id) is None:
+            self.own_colours[iterm_id] = await self.own_colour(session)
+        colour = self.own_colours.get(iterm_id) if key is None else COLORS[key]
         profile = iterm2.LocalWriteOnlyProfile()
-        profile.set_use_tab_color(key is not None)
-        if key is not None:
-            profile.set_tab_color(COLORS[key])
+        profile.set_use_tab_color(colour is not None)
+        if colour is not None:
+            profile.set_tab_color(colour)
         await session.async_set_profile_properties(profile)
         self.painted[iterm_id] = key
+
+    async def own_colour(self, session: iterm2.Session) -> iterm2.Color | None:
+        """The tab's colour before corral paints it; None if it has none."""
+        profile = await session.async_get_profile()
+        colour = profile.tab_color if profile.use_tab_color else None
+        # An alert colour here was left by an earlier daemon, so it isn't the tab's own.
+        return None if colour is None or rgb(colour) in map(rgb, COLORS.values()) else colour
 
     async def notify(self, s: state.Session) -> None:
         text = state.attention_text(s)
@@ -342,6 +358,7 @@ class Daemon:
                     self.known.pop(session_id, None)
                     self.iterm_status.pop(session_id, None)
                     self.painted.pop(session_id, None)
+                    self.own_colours.pop(session_id, None)
                     future = self.terminations.get(session_id)
                     if future is not None and not future.done():
                         future.set_result(None)

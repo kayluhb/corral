@@ -1,12 +1,16 @@
 import asyncio
+import json
 import time
+from types import SimpleNamespace
 
+import iterm2
 import pytest
 from iterm2 import api_pb2
 from iterm2.screen import LineContents
 
 from corral import control as control_module
 from corral import daemon, settings, state, store
+from corral.daemon import rgb
 from corral.state import DONE, IDLE, WAITING, WORKING, Session
 
 
@@ -15,6 +19,7 @@ class FakeSession:
         self.session_id = session_id
         self.fail = fail
         self.colors: list[bool] = []  # use_tab_color values applied, in order
+        self.tab_color = None  # (r, g, b) the tab shows now; None for no colour
         self.injected: list[bytes] = []
         self.typed: list[str] = []  # async_send_text calls, in order
         self.on_type = None  # called after each async_send_text
@@ -31,7 +36,18 @@ class FakeSession:
     async def async_set_profile_properties(self, profile):
         if self.fail:
             raise RuntimeError("boom")
-        self.colors.append(profile._LocalWriteOnlyProfile__values["Use Tab Color"] == "true")
+        values = profile._LocalWriteOnlyProfile__values
+        self.colors.append(values["Use Tab Color"] == "true")
+        if not self.colors[-1]:
+            self.tab_color = None
+        elif "Tab Color" in values:
+            color = iterm2.Color()
+            color.from_dict(json.loads(values["Tab Color"]))
+            self.tab_color = rgb(color)
+
+    async def async_get_profile(self):
+        color = iterm2.Color(*self.tab_color) if self.tab_color else None
+        return SimpleNamespace(use_tab_color=color is not None, tab_color=color)
 
     async def async_inject(self, data):
         self.injected.append(data)
@@ -293,6 +309,60 @@ def test_tab_colours_off_clears_and_stops_painting():
     put("A", DONE)
     tick(d)
     assert a.colors == [True, False]
+
+
+RUST = (169, 70, 25)
+
+
+def test_tab_gets_its_own_colour_back_when_you_open_it():
+    a, b = FakeSession("A"), FakeSession("B")
+    a.tab_color = RUST
+    app = FakeApp([a, b], current="B")
+    d = daemon.Daemon(app)
+    put("A", WAITING)
+    tick(d)
+    assert a.tab_color == rgb(daemon.COLORS[WAITING])
+    put("A", DONE)  # one alert to another: the colour to restore is still the tab's own
+    tick(d)
+    assert a.tab_color == rgb(daemon.COLORS[DONE])
+    app.current = "A"
+    tick(d)
+    assert a.tab_color == RUST
+
+
+def test_tab_colour_changed_between_alerts_is_the_one_restored():
+    a, b = FakeSession("A"), FakeSession("B")
+    a.tab_color = RUST
+    d = daemon.Daemon(FakeApp([a, b], current="B"))
+    for own in (RUST, (91, 126, 4), None):
+        a.tab_color = own
+        put("A", WAITING)
+        tick(d)
+        put("A", WORKING)
+        tick(d)
+        assert a.tab_color == own
+
+
+def test_tab_gets_its_own_colour_back_when_claude_exits():
+    a, b = FakeSession("A"), FakeSession("B")
+    a.tab_color = RUST
+    d = daemon.Daemon(FakeApp([a, b], current="B"))
+    put("A", DONE)
+    tick(d)
+    store.delete("A")
+    tick(d)
+    assert a.tab_color == RUST
+
+
+def test_alert_colour_left_by_an_earlier_daemon_is_not_restored():
+    a, b = FakeSession("A"), FakeSession("B")
+    a.tab_color = rgb(daemon.COLORS[DONE])
+    d = daemon.Daemon(FakeApp([a, b], current="B"))
+    put("A", DONE)
+    tick(d)
+    put("A", WORKING)
+    tick(d)
+    assert a.tab_color is None
 
 
 def test_waiting_tab_is_red_and_done_tab_green():
