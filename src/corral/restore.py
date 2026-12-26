@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import contextlib
 import json
+import math
 import os
 import shlex
 import subprocess
@@ -20,7 +21,7 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from corral import pick, state, store
+from corral import pick, process, state, store
 
 if TYPE_CHECKING:
     import iterm2
@@ -28,6 +29,10 @@ if TYPE_CHECKING:
 KEEP_SECONDS = 7 * 24 * 3600
 BATCH_SECONDS = 30  # sessions last seen within this of the newest stopped together
 SAVE_EVERY = 5.0  # daemon writes the history at most this often
+START_GAP = 0.1  # seconds between reopened sessions, so the claudes don't all start at once
+UNREADABLE_PREFIX = "history-unreadable-"
+KEEP_UNREADABLE = 3  # copies of history files corral couldn't read
+OPTIONAL_TEXTS = ("folder", "tab", "window")  # older corral versions left these out
 BACKSLASH = "\\"  # iTerm rewrites these in a tab's command
 
 
@@ -43,6 +48,8 @@ def record(
     for order, s in enumerate(x for x in live if x.claude_session_id):
         history[s.claude_session_id] = {
             "cwd": s.cwd,
+            "folder": s.start_folder or s.cwd,
+            "tab": s.iterm_id,
             "last_prompt": s.last_prompt,
             "order": order,
             "window": windows.get(s.iterm_id, ""),
@@ -51,8 +58,21 @@ def record(
     return history
 
 
+def newest_per_tab(history: dict) -> dict:
+    """Only the last session of each tab: /clear and /resume leave earlier ones behind.
+
+    Entries saved before corral recorded tabs are all kept.
+    """
+    newest: dict[str, tuple[str, dict]] = {}
+    for claude_id, v in history.items():
+        key = v.get("tab") or claude_id
+        if key not in newest or v["last_seen"] > newest[key][1]["last_seen"]:
+            newest[key] = (claude_id, v)
+    return dict(newest.values())
+
+
 def last_batch(history: dict, running: set[str]) -> list[tuple[str, dict]]:
-    stopped = [(k, v) for k, v in history.items() if k not in running]
+    stopped = [(k, v) for k, v in newest_per_tab(history).items() if k not in running]
     if not stopped:
         return []
     newest = max(v["last_seen"] for _, v in stopped)
@@ -148,11 +168,45 @@ async def forget_command(tab: iterm2.Tab | None) -> None:
 
 
 def load() -> dict:
+    """The saved history. A file with anything unreadable in it is copied before it's replaced."""
+    path = history_path()
     try:
-        data = json.loads(history_path().read_text())
-    except (OSError, ValueError):
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except FileNotFoundError:
         return {}
-    return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        data = None
+    entries = data if isinstance(data, dict) else {}
+    history = {k: v for k, v in entries.items() if _valid_entry(v)}
+    if not isinstance(data, dict) or len(history) != len(data):
+        keep_unreadable(path)
+        if history:
+            save(history)
+    return history
+
+
+def _valid_entry(v: object) -> bool:
+    if not isinstance(v, dict):
+        return False
+    texts = (v.get("cwd"), v.get("last_prompt"), *(v.get(k, "") for k in OPTIONAL_TEXTS))
+    if not all(isinstance(text, str) for text in texts):
+        return False
+    numbers = (v.get("order"), v.get("last_seen"))
+    return all(type(n) in (int, float) and math.isfinite(n) for n in numbers)
+
+
+def keep_unreadable(path: Path) -> None:
+    """Move a history file aside, so the next save can't overwrite it. Keeps the newest few."""
+    kept = path.with_name(f"{UNREADABLE_PREFIX}{time.time_ns()}.json")
+    try:
+        os.replace(path, kept)
+    except OSError as exc:
+        print(f"corral: couldn't keep a copy of {path}: {exc}")
+        return
+    print(f"corral: couldn't read all of the restore history; kept the file as {kept}")
+    copies = sorted(path.parent.glob(f"{UNREADABLE_PREFIX}*"))
+    for old in copies[:-KEEP_UNREADABLE]:
+        old.unlink(missing_ok=True)
 
 
 def save(history: dict) -> None:
@@ -162,6 +216,8 @@ def save(history: dict) -> None:
     try:
         with os.fdopen(fd, "w") as f:
             json.dump(history, f)
+            f.flush()
+            os.fsync(f.fileno())  # or a power cut could leave the new name on an empty file
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -198,12 +254,18 @@ def confirm(batch: list[tuple[str, dict]]) -> bool:
     return input("[y/N] ").strip().lower() == "y"
 
 
+def running_ids() -> set[str]:
+    """Claude ids that are running. A crash leaves state files behind, so check the process."""
+    return {
+        s.claude_session_id
+        for s in store.load_all()
+        if s.claude_pid is None or process.alive(s.claude_pid)
+    }
+
+
 def run(choose_from_history: bool = False) -> int:
-    running = {s.claude_session_id for s in store.load_all()}
+    running = running_ids()
     history = load()
-    if all(k in running for k in history):
-        print("Nothing to restore.")
-        return 0
     if choose_from_history:
         now = time.time()
         stopped = stopped_newest_first(history, running, now)
@@ -216,6 +278,9 @@ def run(choose_from_history: bool = False) -> int:
             return 1
     else:
         chosen = last_batch(history, running)
+        if not chosen:
+            print("Nothing to restore.")
+            return 0
         if not confirm(chosen):
             return 0
     if chosen:
@@ -249,7 +314,9 @@ def open_windows(windows: list[list[tuple[str, dict]]]) -> None:
 
     Raises PartialRestore if iTerm fails after a session reopens.
     """
-    import iterm2  # only needed once you say yes; keeps the prompt fast
+    import asyncio  # like iterm2, only needed once you say yes; keeps the prompt fast
+
+    import iterm2
 
     sessions = windows_opened = 0
     failure: Exception | None = None
@@ -262,7 +329,10 @@ def open_windows(windows: list[list[tuple[str, dict]]]) -> None:
             for tabs in windows:
                 window = None
                 for claude_id, v in tabs:
-                    command = tab_command(claude_id, v["cwd"], shell)
+                    if sessions:
+                        await asyncio.sleep(START_GAP)
+                    folder = v.get("folder") or v["cwd"]
+                    command = tab_command(claude_id, folder, shell)
                     if window is None:
                         window = await iterm2.Window.async_create(connection, command=command)
                         windows_opened += 1

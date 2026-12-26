@@ -5,7 +5,7 @@ import sys
 
 import pytest
 
-from corral import hook, store
+from corral import hook, process, store
 from corral.state import DONE, IDLE, WAITING, WORKING
 
 ITERM = "w0t1p0:0F3A-99"
@@ -135,6 +135,93 @@ def test_subagent_clears_its_own_permission_prompt():
     assert store.read("0F3A-99").state == WAITING
     hook.handle(ev("PostToolUse", agent_id="sub1"), ITERM, 2.0)  # you answered the subagent
     assert store.read("0F3A-99").state == WORKING
+
+
+OWNER, NESTED = 100, 200
+
+
+def claude(pid, folder="/x/proj"):
+    return hook.Claude(pid, folder)
+
+
+@pytest.fixture
+def nested_claude(monkeypatch):
+    """The owner is running, and started the nested claude."""
+    monkeypatch.setattr(process, "alive", lambda pid: True)
+    monkeypatch.setattr(process, "is_ancestor", lambda pid, of: (pid, of) == (OWNER, NESTED))
+
+
+@pytest.mark.parametrize("source", ["startup", "resume"])
+def test_nested_claude_does_not_take_over_its_parents_tab(source, nested_claude):
+    hook.handle(ev("UserPromptSubmit", prompt="go"), ITERM, 1.0, claude(OWNER))
+    before = store.read("0F3A-99")
+    nested = {"session_id": "nested"}
+    hook.handle(ev("SessionStart", source=source) | nested, ITERM, 2.0, claude(NESTED))
+    hook.handle(ev("Stop") | nested, ITERM, 3.0, claude(NESTED))
+    hook.handle(ev("SessionEnd") | nested, ITERM, 4.0, claude(NESTED))
+    assert store.read("0F3A-99") == before
+
+
+def test_owner_takes_its_tab_back_from_a_nested_claude(nested_claude):
+    # The nested one was recorded first, e.g. corral was installed while the owner ran.
+    hook.handle(ev("SessionStart") | {"session_id": "nested"}, ITERM, 1.0, claude(NESTED))
+    hook.handle(ev("PostToolUse"), ITERM, 2.0, claude(OWNER))
+    s = store.read("0F3A-99")
+    assert (s.claude_session_id, s.claude_pid) == ("c1", OWNER)
+
+
+def test_new_claude_replaces_one_that_died_without_session_end(monkeypatch):
+    monkeypatch.setattr(process, "alive", lambda pid: False)
+    hook.handle(ev("SessionStart"), ITERM, 1.0, claude(OWNER))
+    hook.handle(ev("SessionStart") | {"session_id": "c2"}, ITERM, 2.0, claude(300))
+    s = store.read("0F3A-99")
+    assert (s.claude_session_id, s.claude_pid) == ("c2", 300)
+
+
+@pytest.mark.parametrize("source", ["clear", "resume", "compact"])
+def test_same_claude_can_change_session(source, nested_claude):
+    hook.handle(ev("SessionStart"), ITERM, 1.0, claude(OWNER))
+    hook.handle(ev("SessionStart", source=source) | {"session_id": "c2"}, ITERM, 2.0, claude(OWNER))
+    assert store.read("0F3A-99").claude_session_id == "c2"
+
+
+def test_start_folder_stays_when_claude_changes_folder():
+    hook.handle(ev("SessionStart"), ITERM, 1.0, claude(OWNER))
+    hook.handle(ev("PostToolUse") | {"cwd": "/x/proj/pkg"}, ITERM, 2.0, claude(OWNER))
+    s = store.read("0F3A-99")
+    assert (s.cwd, s.start_folder) == ("/x/proj/pkg", "/x/proj")
+
+
+@pytest.mark.parametrize("value", ["", "abc", "-1", "0", "1"])
+def test_claude_from_env_ignores_a_bad_pid(value, monkeypatch):
+    monkeypatch.setenv("CLAUDE_PID", value)
+    monkeypatch.setenv("CLAUDE_PROJECT_DIR", "/x/proj")
+    assert hook.claude_from_env() == hook.Claude(None, "/x/proj")
+
+
+def test_claude_from_env_without_claudes_variables(monkeypatch):
+    monkeypatch.delenv("CLAUDE_PID", raising=False)
+    monkeypatch.delenv("CLAUDE_PROJECT_DIR", raising=False)
+    assert hook.claude_from_env() == hook.Claude(None, "")
+
+
+def test_main_records_the_claude_that_ran_it(tmp_state):
+    env = iterm_env(CLAUDE_PID="4242", CLAUDE_PROJECT_DIR="/x/start")
+    run_hook(json.dumps(ev("SessionStart")), env)
+    s = store.read("0F3A-99")
+    assert (s.claude_pid, s.start_folder) == (4242, "/x/start")
+
+
+def test_main_ignores_a_claude_started_by_the_tabs_own(tmp_state):
+    run_hook(json.dumps(ev("SessionStart")), iterm_env(CLAUDE_PID=str(os.getpid())))
+    before = store.read("0F3A-99")
+    end = json.dumps(ev("SessionEnd", session_id="nested"))
+    # A child of this process that runs the hook as claude would.
+    script = 'export CLAUDE_PID=$$; "$0" -m corral.hook; true'
+    argv = ["/bin/sh", "-c", script, sys.executable]
+    subprocess.run(argv, input=end, text=True, env=iterm_env(), check=True)
+    assert before is not None
+    assert store.read("0F3A-99") == before
 
 
 def test_unchanged_call_skips_modules_only_some_calls_need():
