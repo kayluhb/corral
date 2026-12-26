@@ -29,13 +29,15 @@ def _path(iterm_id: str) -> Path:
 
 
 _FIELDS = {f.name for f in fields(Session)}
-_STR_FIELDS = ("iterm_id", "claude_session_id", "cwd", "state", "last_prompt")
+_STR_FIELDS = ("iterm_id", "claude_session_id", "cwd", "state", "last_prompt", "start_folder")
 
 
 def _well_typed(session: Session) -> bool:
     if not all(isinstance(getattr(session, f), str) for f in _STR_FIELDS):
         return False
     if not isinstance(session.waiting_agent, (str, type(None))):
+        return False
+    if type(session.claude_pid) not in (int, type(None)):  # not isinstance: a bool is an int
         return False
     since = session.since
     return isinstance(since, (int, float)) and not isinstance(since, bool)

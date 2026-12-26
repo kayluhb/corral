@@ -42,6 +42,8 @@ class Session:
     since: float
     last_prompt: str = ""
     waiting_agent: str | None = None  # agent_id that raised the prompt; None is the main agent
+    claude_pid: int | None = None  # None: Claude Code didn't say, or an older corral wrote this
+    start_folder: str = ""  # where claude started; cwd follows it when it changes folder
 
 
 def target_state(event: dict) -> str | None:
