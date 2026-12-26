@@ -128,8 +128,8 @@ others.
 If part of the history file makes no sense, corral keeps a copy next to it as `history-unreadable-*.json`
 (the newest three) and carries on with the entries it could read.
 
-While a tab's claude is running, corral ignores any other claude in that tab, such as a
-`claude -p` that it runs. That includes one you start after suspending the first with Ctrl-Z.
+While a tab's claude is running, corral ignores a `claude -p` in the same tab, such as one that a
+script runs. An interactive claude always counts as the tab's own.
 
 ## States
 

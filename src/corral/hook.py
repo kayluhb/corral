@@ -11,6 +11,9 @@ from typing import NamedTuple
 
 from corral import launcher, process, state, store
 
+SESSION_START = "SessionStart"
+INTERACTIVE = "cli"  # CLAUDE_CODE_ENTRYPOINT; `claude -p` and the Agent SDK have others
+
 
 def iterm_id_from_env(value: str | None) -> str | None:
     if not value:
@@ -24,6 +27,7 @@ class Claude(NamedTuple):
 
     pid: int | None = None
     start_folder: str = ""
+    interactive: bool = False
 
 
 UNKNOWN = Claude()  # an older Claude Code doesn't say which process ran the hook
@@ -32,21 +36,30 @@ UNKNOWN = Claude()  # an older Claude Code doesn't say which process ran the hoo
 def claude_from_env() -> Claude:
     pid = os.environ.get("CLAUDE_PID", "")
     valid = pid.isascii() and pid.isdigit() and int(pid) > 1
-    return Claude(int(pid) if valid else None, os.environ.get("CLAUDE_PROJECT_DIR", ""))
+    return Claude(
+        pid=int(pid) if valid else None,
+        start_folder=os.environ.get("CLAUDE_PROJECT_DIR", ""),
+        interactive=os.environ.get("CLAUDE_CODE_ENTRYPOINT") == INTERACTIVE,
+    )
 
 
-def is_intruder(
-    pid: int, owner: state.Session | None, processes: dict[int, process.Process]
-) -> bool:
-    """Whether another claude, still running, owns the tab.
+def is_intruder(claude: Claude, owner: state.Session | None, running: dict[int, str]) -> bool:
+    """Whether the tab belongs to another claude that is still running.
 
     A claude that the owner runs, e.g. `claude -p` in a script, inherits the tab's id, so its
-    events look like the owner's. It can outlive the script, so its parents don't always tell.
+    events look like the owner's. An interactive one is what you see in the tab, so it's never
+    an intruder: it takes the tab back from a `claude -p` that an earlier claude left behind.
     """
-    if owner is None or owner.claude_pid == pid or not process.claude_runs(owner, processes):
+    if owner is None or claude.interactive or owner.claude_pid == claude.pid:
         return False
-    # Unless the recorded owner is itself nested in this one, which got recorded late.
-    return not process.is_ancestor(pid, owner.claude_pid, processes)
+    return process.claude_runs(owner, running)
+
+
+def start_times() -> dict[int, str]:
+    try:
+        return process.start_times()
+    except OSError:  # still record the session, only without a start time
+        return {}
 
 
 def handle(event: dict, env_value: str | None, now: float, claude: Claude = UNKNOWN) -> None:
@@ -59,13 +72,12 @@ def handle(event: dict, env_value: str | None, now: float, claude: Claude = UNKN
         return
     prev = store.read(iterm_id)
     started = prev.claude_started if prev else ""
-    known = prev is not None and prev.claude_pid == claude.pid
-    if claude.pid is not None and (not known or event["hook_event_name"] == "SessionStart"):
-        processes = process.table()  # slow, so not on every call
-        if is_intruder(claude.pid, prev, processes):
+    known = started and prev.claude_pid == claude.pid
+    if claude.pid is not None and (not known or event["hook_event_name"] == SESSION_START):
+        running = start_times()  # slow, so not on every call
+        if is_intruder(claude, prev, running):
             return
-        found = processes.get(claude.pid)
-        started = found.started if found else ""
+        started = running.get(claude.pid, "")
     if target == state.DELETE:
         store.delete(iterm_id)
         return

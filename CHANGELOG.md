@@ -16,13 +16,12 @@
 
 ### Fixed
 
-- A claude started by a tab's claude, such as `claude -p` in a script, no longer replaces that
-  tab's session or removes it from corral, even if it outlives the script. Corral ignores other
-  claudes in a tab while the tab's own is running, including one you suspended with Ctrl-Z.
+- A `claude -p` that runs in a tab while its claude is running, for example from a script, no longer
+  replaces that tab's session or removes it from corral.
 - `corral restore` works straight after a crash, instead of taking the crashed sessions for
   running ones. This needs a Claude Code that tells hooks its process id (`CLAUDE_PID`).
-- A claude that was killed while its tab stayed open no longer hides the sessions that stopped
-  together from `corral restore`.
+- A claude that was killed while its tab stayed open counts as stopped from then on, instead of
+  always looking like the last one to stop.
 - A restore history with something corral can't read in it is copied before corral replaces it,
   and an error reading or saving the file no longer stops the daemon.
 - A session whose turn ended with an API error shows as waiting instead of staying working.

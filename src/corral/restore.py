@@ -49,7 +49,7 @@ def record(
         history[s.claude_session_id] = {
             "cwd": s.cwd,
             "folder": s.start_folder or s.cwd,
-            "claude": f"{s.claude_pid} {s.claude_started}" if s.claude_pid else "",
+            "claude": f"{s.claude_pid} {s.claude_started}" if s.claude_started else "",
             "last_prompt": s.last_prompt,
             "order": order,
             "window": windows.get(s.iterm_id, ""),
@@ -263,17 +263,18 @@ def confirm(batch: list[tuple[str, dict]]) -> bool:
     print(f"Reopen {len(batch)} claude session{'s' * (len(batch) != 1)}?")
     for _, entry in batch:
         project = state.clean(state.project_name(entry["cwd"]), pick.LABEL_WIDTH)
-        print(f"  {project:<24} {state.clean(entry['last_prompt'], 80)}")
+        print(f"  {project:<{pick.LABEL_WIDTH}} {state.clean(entry['last_prompt'], 80)}")
     return input("[y/N] ").strip().lower() == "y"
 
 
 def run(choose_from_history: bool = False) -> int:
-    running = {s.claude_session_id for s in process.without_dead_claudes(store.load_all())}
     try:
+        live = process.without_dead_claudes(store.load_all())
         history = load()
     except OSError as exc:
-        print(f"corral: couldn't read the restore history: {exc}")
+        print(f"corral: couldn't tell what to restore: {exc}")
         return 1
+    running = {session.claude_session_id for session in live}
     now = time.time()
     if choose_from_history:
         stopped = stopped_newest_first(history, running, now)

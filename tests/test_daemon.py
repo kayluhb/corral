@@ -276,7 +276,7 @@ def test_tick_records_restore_history_without_forgetting_earlier_sessions():
 def test_tick_does_not_record_a_dead_claude_as_just_seen(monkeypatch):
     from corral import process, restore
 
-    monkeypatch.setattr(process, "table", lambda: {10: process.Process(1, "t10")})
+    monkeypatch.setattr(process, "start_times", lambda: {10: "t10"})
     a, b = FakeSession("A"), FakeSession("B")
     d = daemon.Daemon(FakeApp([a, b], current="A"))
     store.write(Session("A", "alive", "/p/A", WORKING, 1.0, claude_pid=10, claude_started="t10"))

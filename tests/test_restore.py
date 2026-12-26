@@ -202,7 +202,7 @@ def test_only_the_newest_unreadable_copies_are_kept(state_dir):
     assert kept == bodies[-restore.KEEP_UNREADABLE :]
 
 
-def test_failed_copy_leaves_the_original_and_says_so(state_dir, monkeypatch):
+def test_failed_copy_raises_and_leaves_the_original(state_dir, monkeypatch):
     restore.history_path().write_text("bad")
 
     def disk_full(*_):
@@ -222,7 +222,7 @@ def test_restore_says_so_when_the_history_cannot_be_read(state_dir, monkeypatch,
 
     monkeypatch.setattr(restore.Path, "read_bytes", refuse)
     assert restore.run() == 1
-    assert "couldn't read the restore history: not allowed" in capsys.readouterr().out
+    assert "couldn't tell what to restore: not allowed" in capsys.readouterr().out
 
 
 def test_save_reaches_the_disk_before_replacing_the_old_file(tmp_path, monkeypatch):
@@ -242,7 +242,7 @@ def test_restore_reopens_sessions_left_over_from_a_crash(state_dir, monkeypatch)
     s = mk("a")
     s.claude_pid, s.claude_started = 42, "before the crash"
     store.write(s)
-    monkeypatch.setattr(process, "table", lambda: {42: process.Process(1, "after it")})
+    monkeypatch.setattr(process, "start_times", lambda: {42: "after it"})
     monkeypatch.setattr("builtins.input", lambda *_: "y")
     opened = []
     monkeypatch.setattr(restore, "open_windows", opened.append)
@@ -252,8 +252,23 @@ def test_restore_reopens_sessions_left_over_from_a_crash(state_dir, monkeypatch)
 
 def test_confirm_strips_escapes_from_folder_names(monkeypatch, capsys):
     monkeypatch.setattr("builtins.input", lambda *_: "n")
-    restore.confirm([("a", entry("/p/evil\x1b[2J", 1.0))])
-    assert "\x1b" not in capsys.readouterr().out
+    restore.confirm([("a", entry("/p/evil\x1b[2J\x9b2J", 1.0))])
+    out = capsys.readouterr().out
+    assert "evil" in out
+    assert "\x1b" not in out and "\x9b" not in out
+
+
+def test_restore_does_not_mention_pick_when_nothing_stopped(state_dir, capsys):
+    restore.save({"a": entry("/p", restore.time.time())})
+    store.write(mk("a"))
+    assert restore.run() == 0
+    assert capsys.readouterr().out == "Nothing to restore.\n"
+
+
+def test_record_names_no_claude_without_its_start_time():
+    s = mk("a")
+    s.claude_pid = 10  # alone, a pid can name two claudes
+    assert restore.record({}, [s], now=1.0, windows={})["a"]["claude"] == ""
 
 
 def test_restore_points_to_pick_when_a_claude_moved_on(tmp_path, monkeypatch, capsys):

@@ -105,9 +105,9 @@ class Daemon:
             self.save_history(now)
 
     def save_history(self, now: float) -> None:
-        # A dead claude's tab can still be open; recording it would make it look just stopped.
-        live = process.without_dead_claudes(self.sessions)
         try:
+            # A dead claude's tab can still be open; recording it would make it look just stopped.
+            live = process.without_dead_claudes(self.sessions)
             if self.history is None:
                 self.history = restore.load_to_update()  # keep what earlier runs saw
             self.history = restore.record(self.history, live, now, self.window_of())
