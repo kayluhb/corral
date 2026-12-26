@@ -80,6 +80,8 @@ def test_write_leaves_no_temp_files(tmp_state):
         '"claude_pid":true}',
         '{"iterm_id":"X","claude_session_id":"c","cwd":"/","state":"done","since":0,'
         '"start_folder":7}',
+        '{"iterm_id":"X","claude_session_id":"c","cwd":"/","state":"done","since":0,'
+        '"claude_started":7}',
     ],
 )
 def test_load_all_skips_wrong_field_types(tmp_state, body):

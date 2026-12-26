@@ -14,7 +14,7 @@ from pathlib import Path
 
 import iterm2
 
-from corral import control, launcher, popover, restore, settings, state, store
+from corral import control, launcher, popover, process, restore, settings, state, store
 
 POLL_SECONDS = 0.5
 PICK_TIMEOUT = 600
@@ -49,7 +49,7 @@ class Daemon:
         self.sessions: list[state.Session] = []
         self.tabs: dict[str, int] = {}
         self.settings = settings.load()
-        self.history = restore.load()  # keep what earlier runs saw, for `corral restore`
+        self.history: dict | None = None  # for `corral restore`; None until the file is read
         self.history_saved = 0.0
         self.terminations: dict[str, asyncio.Future] = {}
         self.lock = asyncio.Lock()
@@ -101,9 +101,19 @@ class Daemon:
         order = {iterm_id: i for i, iterm_id in enumerate(self.tabs)}
         self.sessions = sorted(sessions, key=lambda s: order.get(s.iterm_id, len(order)))
         if now - self.history_saved >= restore.SAVE_EVERY:
-            self.history = restore.record(self.history, self.sessions, now, self.window_of())
-            restore.save(self.history)
             self.history_saved = now
+            self.save_history(now)
+
+    def save_history(self, now: float) -> None:
+        # A dead claude's tab can still be open; recording it would make it look just stopped.
+        live = process.without_dead_claudes(self.sessions)
+        try:
+            if self.history is None:
+                self.history = restore.load_to_update()  # keep what earlier runs saw
+            self.history = restore.record(self.history, live, now, self.window_of())
+            restore.save(self.history)
+        except OSError as exc:  # tries again at the next save
+            print(f"corral: couldn't save the restore history: {exc}")
 
     async def retitle(self, sessions: list[state.Session]) -> None:
         """Put ✋ at the front of a claude tab's title when it needs you.

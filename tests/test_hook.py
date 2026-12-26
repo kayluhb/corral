@@ -6,6 +6,7 @@ import sys
 import pytest
 
 from corral import hook, process, store
+from corral.process import Process
 from corral.state import DONE, IDLE, WAITING, WORKING
 
 ITERM = "w0t1p0:0F3A-99"
@@ -137,7 +138,14 @@ def test_subagent_clears_its_own_permission_prompt():
     assert store.read("0F3A-99").state == WORKING
 
 
-OWNER, NESTED = 100, 200
+OWNER, NESTED, DETACHED, SHELL, NEXT = 100, 200, 300, 50, 400
+PROCESSES = {
+    SHELL: Process(1, "t0"),
+    OWNER: Process(SHELL, "t1"),
+    NESTED: Process(OWNER, "t2"),
+    DETACHED: Process(1, "t3"),  # its parent, a script the owner ran, has ended
+    NEXT: Process(SHELL, "t4"),
+}
 
 
 def claude(pid, folder="/x/proj"):
@@ -145,43 +153,59 @@ def claude(pid, folder="/x/proj"):
 
 
 @pytest.fixture
-def nested_claude(monkeypatch):
-    """The owner is running, and started the nested claude."""
-    monkeypatch.setattr(process, "alive", lambda pid: True)
-    monkeypatch.setattr(process, "is_ancestor", lambda pid, of: (pid, of) == (OWNER, NESTED))
+def processes(monkeypatch):
+    running = dict(PROCESSES)
+    monkeypatch.setattr(process, "table", lambda: running)
+    return running
 
 
+@pytest.mark.parametrize("pid", [NESTED, DETACHED])
 @pytest.mark.parametrize("source", ["startup", "resume"])
-def test_nested_claude_does_not_take_over_its_parents_tab(source, nested_claude):
+def test_another_claude_does_not_take_over_a_running_ones_tab(pid, source, processes):
     hook.handle(ev("UserPromptSubmit", prompt="go"), ITERM, 1.0, claude(OWNER))
     before = store.read("0F3A-99")
-    nested = {"session_id": "nested"}
-    hook.handle(ev("SessionStart", source=source) | nested, ITERM, 2.0, claude(NESTED))
-    hook.handle(ev("Stop") | nested, ITERM, 3.0, claude(NESTED))
-    hook.handle(ev("SessionEnd") | nested, ITERM, 4.0, claude(NESTED))
+    other = {"session_id": "other"}
+    hook.handle(ev("SessionStart", source=source) | other, ITERM, 2.0, claude(pid))
+    hook.handle(ev("Stop") | other, ITERM, 3.0, claude(pid))
+    hook.handle(ev("SessionEnd") | other, ITERM, 4.0, claude(pid))
     assert store.read("0F3A-99") == before
 
 
-def test_owner_takes_its_tab_back_from_a_nested_claude(nested_claude):
+def test_owner_takes_its_tab_back_from_a_nested_claude(processes):
     # The nested one was recorded first, e.g. corral was installed while the owner ran.
     hook.handle(ev("SessionStart") | {"session_id": "nested"}, ITERM, 1.0, claude(NESTED))
     hook.handle(ev("PostToolUse"), ITERM, 2.0, claude(OWNER))
     s = store.read("0F3A-99")
-    assert (s.claude_session_id, s.claude_pid) == ("c1", OWNER)
+    assert (s.claude_session_id, s.claude_pid, s.claude_started) == ("c1", OWNER, "t1")
 
 
-def test_new_claude_replaces_one_that_died_without_session_end(monkeypatch):
-    monkeypatch.setattr(process, "alive", lambda pid: False)
+def test_new_claude_replaces_one_that_died_without_session_end(processes):
     hook.handle(ev("SessionStart"), ITERM, 1.0, claude(OWNER))
-    hook.handle(ev("SessionStart") | {"session_id": "c2"}, ITERM, 2.0, claude(300))
+    del processes[OWNER]
+    hook.handle(ev("SessionStart") | {"session_id": "c2"}, ITERM, 2.0, claude(NEXT))
     s = store.read("0F3A-99")
-    assert (s.claude_session_id, s.claude_pid) == ("c2", 300)
+    assert (s.claude_session_id, s.claude_pid) == ("c2", NEXT)
+
+
+def test_new_claude_replaces_a_dead_one_whose_pid_something_else_has(processes):
+    hook.handle(ev("SessionStart"), ITERM, 1.0, claude(OWNER))
+    processes[OWNER] = Process(1, "after the reboot")
+    hook.handle(ev("SessionStart") | {"session_id": "c2"}, ITERM, 2.0, claude(NEXT))
+    assert store.read("0F3A-99").claude_pid == NEXT
+
+
+def test_new_claude_with_a_dead_ones_pid_records_its_own_start(processes):
+    hook.handle(ev("SessionStart"), ITERM, 1.0, claude(OWNER))
+    processes[OWNER] = Process(1, "after the reboot")
+    hook.handle(ev("SessionStart"), ITERM, 2.0, claude(OWNER))
+    assert store.read("0F3A-99").claude_started == "after the reboot"
 
 
 @pytest.mark.parametrize("source", ["clear", "resume", "compact"])
-def test_same_claude_can_change_session(source, nested_claude):
+def test_same_claude_can_change_session(source, processes):
     hook.handle(ev("SessionStart"), ITERM, 1.0, claude(OWNER))
-    hook.handle(ev("SessionStart", source=source) | {"session_id": "c2"}, ITERM, 2.0, claude(OWNER))
+    change = ev("SessionStart", source=source) | {"session_id": "c2"}
+    hook.handle(change, ITERM, 2.0, claude(OWNER))
     assert store.read("0F3A-99").claude_session_id == "c2"
 
 
@@ -212,26 +236,38 @@ def test_main_records_the_claude_that_ran_it(tmp_state):
     assert (s.claude_pid, s.start_folder) == (4242, "/x/start")
 
 
-def test_main_ignores_a_claude_started_by_the_tabs_own(tmp_state):
-    run_hook(json.dumps(ev("SessionStart")), iterm_env(CLAUDE_PID=str(os.getpid())))
-    before = store.read("0F3A-99")
-    end = json.dumps(ev("SessionEnd", session_id="nested"))
-    # A child of this process that runs the hook as claude would.
+def run_hook_from_a_child(event):
+    """Run the hook as a claude that this process started would."""
     script = 'export CLAUDE_PID=$$; "$0" -m corral.hook; true'
     argv = ["/bin/sh", "-c", script, sys.executable]
-    subprocess.run(argv, input=end, text=True, env=iterm_env(), check=True)
-    assert before is not None
+    subprocess.run(argv, input=json.dumps(event), text=True, env=iterm_env(), check=True)
+
+
+def test_main_records_a_claude_in_a_tab_nobody_owns():
+    run_hook_from_a_child(ev("SessionStart", session_id="child"))
+    s = store.read("0F3A-99")
+    assert s.claude_session_id == "child"
+    assert s.claude_started
+
+
+def test_main_ignores_a_claude_started_by_the_tabs_own():
+    run_hook(json.dumps(ev("SessionStart")), iterm_env(CLAUDE_PID=str(os.getpid())))
+    before = store.read("0F3A-99")
+    run_hook_from_a_child(ev("SessionStart", session_id="child"))
+    assert before.claude_session_id == "c1"
     assert store.read("0F3A-99") == before
 
 
 def test_unchanged_call_skips_modules_only_some_calls_need():
     # The hook runs on every tool use; these imports cost ~7ms and only matter when
     # the daemon must start (subprocess) or the state changes (tempfile).
-    hook.handle(ev("UserPromptSubmit", prompt="go"), ITERM, 2.0)
+    # Listing processes needs subprocess too, so the same claude must not cause it.
+    me = hook.Claude(os.getpid())
+    hook.handle(ev("UserPromptSubmit", prompt="go"), ITERM, 2.0, me)
     code = (
         "import sys; from corral import hook, launcher\n"
         "launcher.running()\n"
-        f"hook.handle({ev('PostToolUse')!r}, {ITERM!r}, 3.0)\n"
+        f"hook.handle({ev('PostToolUse')!r}, {ITERM!r}, 3.0, hook.{me!r})\n"
         "print(sorted({'subprocess', 'tempfile'} & set(sys.modules)))"
     )
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)

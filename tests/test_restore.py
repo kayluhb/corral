@@ -13,11 +13,11 @@ def mk(claude_id, cwd="/p/proj", prompt="", iterm_id=None):
     return Session(iterm_id or f"T-{claude_id}", claude_id, cwd, WORKING, 1.0, prompt)
 
 
-def entry(cwd, last_seen, order=0, prompt="", window="W", tab="", folder=None):
+def entry(cwd, last_seen, order=0, prompt="", window="W", claude="", folder=None):
     return {
         "cwd": cwd,
         "folder": cwd if folder is None else folder,
-        "tab": tab,
+        "claude": claude,
         "last_prompt": prompt,
         "order": order,
         "window": window,
@@ -27,10 +27,11 @@ def entry(cwd, last_seen, order=0, prompt="", window="W", tab="", folder=None):
 
 def test_record_stamps_live_sessions_in_order():
     live = [mk("a", "/p/x", "hi"), mk("b", "/p/y")]
+    live[0].claude_pid, live[0].claude_started = 10, "t10"
     history = restore.record({}, live, now=100.0, windows={"T-a": "W1", "T-b": "W2"})
     assert history == {
-        "a": entry("/p/x", 100.0, 0, "hi", "W1", "T-a"),
-        "b": entry("/p/y", 100.0, 1, window="W2", tab="T-b"),
+        "a": entry("/p/x", 100.0, 0, "hi", "W1", "10 t10"),
+        "b": entry("/p/y", 100.0, 1, window="W2"),
     }
 
 
@@ -63,25 +64,33 @@ def test_record_keeps_the_start_folder_apart_from_the_current_one():
     assert (history["a"]["cwd"], history["a"]["folder"]) == ("/p/x/pkg", "/p/x")
 
 
-def test_last_batch_reopens_only_the_newest_session_of_a_tab():
+def test_last_batch_reopens_only_the_last_session_of_a_claude():
     history = {
-        "cleared": entry("/p/a", 990.0, tab="T"),
-        "current": entry("/p/a", 1000.0, tab="T"),
-        "neighbour": entry("/p/b", 1000.0, 1, tab="U"),
+        "cleared": entry("/p/a", 990.0, claude="1 t"),
+        "current": entry("/p/a", 1000.0, claude="1 t"),
+        "neighbour": entry("/p/b", 1000.0, 1, claude="2 t"),
     }
     batch = restore.last_batch(history, running=set())
     assert [k for k, _ in batch] == ["current", "neighbour"]
 
 
-def test_last_batch_skips_a_session_its_tab_has_moved_on_from():
+def test_last_batch_keeps_the_later_session_when_both_were_seen_at_once():
     history = {
-        "cleared": entry("/p/a", 990.0, tab="T"),
-        "running": entry("/p/a", 1000.0, tab="T"),
+        "cleared": entry("/p/a", 1000.0, claude="1 t"),
+        "current": entry("/p/a", 1000.0, claude="1 t"),
+    }
+    assert [k for k, _ in restore.last_batch(history, running=set())] == ["current"]
+
+
+def test_last_batch_skips_a_session_its_claude_has_moved_on_from():
+    history = {
+        "cleared": entry("/p/a", 990.0, claude="1 t"),
+        "running": entry("/p/a", 1000.0, claude="1 t"),
     }
     assert restore.last_batch(history, running={"running"}) == []
 
 
-def test_last_batch_keeps_entries_from_before_tabs_were_recorded():
+def test_last_batch_keeps_entries_from_before_claudes_were_recorded():
     old = {"cwd": "/p", "last_prompt": "", "order": 0, "last_seen": 1.0}
     batch = restore.last_batch({"x": old, "y": {**old, "order": 1}}, running=set())
     assert [k for k, _ in batch] == ["x", "y"]
@@ -144,40 +153,76 @@ def unreadable_copies():
     return sorted(restore.history_path().parent.glob(f"{restore.UNREADABLE_PREFIX}*"))
 
 
-@pytest.mark.parametrize("body", ["not json", "[1]", "\udcff"])
-def test_load_keeps_a_copy_of_an_unreadable_file(body, tmp_path, monkeypatch):
+@pytest.fixture
+def state_dir(tmp_path, monkeypatch):
     monkeypatch.setenv("CORRAL_STATE_DIR", str(tmp_path / "state"))
     restore.save({})
-    raw = body.encode("utf-8", "surrogateescape")
+
+
+@pytest.mark.parametrize("raw", [b"not json", b"[1]", b"null", b"\xff", b""])
+def test_unreadable_history_is_copied_before_a_save_can_replace_it(raw, state_dir):
     restore.history_path().write_bytes(raw)
-    assert restore.load() == {}
-    restore.save({"a": entry("/p/x", 1.0)})
+    assert restore.load_to_update() == {}
+    assert restore.history_path().read_bytes() == raw
     assert [p.read_bytes() for p in unreadable_copies()] == [raw]
-    assert set(restore.load()) == {"a"}
 
 
 @pytest.mark.parametrize(
     "bad",
-    [7, {}, {**entry("/p", 1.0), "last_seen": "1"}, {**entry("/p", 1.0), "tab": 7}],
+    [
+        7,
+        {},
+        {**entry("/p", 1.0), "last_seen": "1"},
+        {**entry("/p", 1.0), "last_seen": float("nan")},
+        {**entry("/p", 1.0), "last_seen": float("inf")},
+        {**entry("/p", 1.0), "claude": 7},
+    ],
 )
-def test_load_keeps_good_entries_and_a_copy_when_some_are_bad(bad, tmp_path, monkeypatch):
-    monkeypatch.setenv("CORRAL_STATE_DIR", str(tmp_path / "state"))
+def test_history_keeps_good_entries_when_some_are_bad(bad, state_dir):
     good = entry("/p/x", 1.0)
     restore.save({"good": good, "bad": bad})
     assert restore.load() == {"good": good}
+    assert unreadable_copies() == []  # only reading it: nothing is about to replace the file
+    assert restore.load_to_update() == {"good": good}
     assert len(unreadable_copies()) == 1
-    assert restore.load() == {"good": good}  # the good ones stay for the next reader
 
 
-def test_load_keeps_only_the_newest_unreadable_copies(tmp_path, monkeypatch):
-    monkeypatch.setenv("CORRAL_STATE_DIR", str(tmp_path / "state"))
-    restore.save({})
+def test_readable_history_is_not_copied(state_dir):
+    restore.save({"a": entry("/p/x", 1.0)})
+    assert set(restore.load_to_update()) == {"a"}
+    assert unreadable_copies() == []
+
+
+def test_only_the_newest_unreadable_copies_are_kept(state_dir):
     bodies = [f"bad {n}" for n in range(restore.KEEP_UNREADABLE + 2)]
     for body in bodies:
         restore.history_path().write_text(body)
-        restore.load()
+        restore.load_to_update()
     kept = [p.read_text() for p in unreadable_copies()]
     assert kept == bodies[-restore.KEEP_UNREADABLE :]
+
+
+def test_failed_copy_leaves_the_original_and_says_so(state_dir, monkeypatch):
+    restore.history_path().write_text("bad")
+
+    def disk_full(*_):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(restore.os, "replace", disk_full)
+    with pytest.raises(OSError, match="disk full"):
+        restore.load_to_update()
+    files = [p.name for p in restore.history_path().parent.iterdir()]
+    assert files == ["history.json"]
+    assert restore.history_path().read_text() == "bad"
+
+
+def test_restore_says_so_when_the_history_cannot_be_read(state_dir, monkeypatch, capsys):
+    def refuse(_):
+        raise PermissionError("not allowed")
+
+    monkeypatch.setattr(restore.Path, "read_bytes", refuse)
+    assert restore.run() == 1
+    assert "couldn't read the restore history: not allowed" in capsys.readouterr().out
 
 
 def test_save_reaches_the_disk_before_replacing_the_old_file(tmp_path, monkeypatch):
@@ -192,27 +237,12 @@ def test_save_reaches_the_disk_before_replacing_the_old_file(tmp_path, monkeypat
     assert steps == ["fsync", "replace"]
 
 
-@pytest.mark.parametrize(
-    ("pid", "alive", "running"),
-    [(None, False, True), (42, True, True), (42, False, False)],
-)
-def test_running_ids_leaves_out_claudes_that_died(pid, alive, running, tmp_path, monkeypatch):
-    # After a crash nothing removes the state files. None: recorded by an older corral.
-    monkeypatch.setenv("CORRAL_STATE_DIR", str(tmp_path / "state"))
-    s = mk("a")
-    s.claude_pid = pid
-    store.write(s)
-    monkeypatch.setattr(process, "alive", lambda _: alive)
-    assert restore.running_ids() == ({"a"} if running else set())
-
-
-def test_restore_reopens_sessions_left_over_from_a_crash(tmp_path, monkeypatch):
-    monkeypatch.setenv("CORRAL_STATE_DIR", str(tmp_path / "state"))
+def test_restore_reopens_sessions_left_over_from_a_crash(state_dir, monkeypatch):
     restore.save({"a": entry("/p/a", 100.0)})
     s = mk("a")
-    s.claude_pid = 42
+    s.claude_pid, s.claude_started = 42, "before the crash"
     store.write(s)
-    monkeypatch.setattr(process, "alive", lambda _: False)
+    monkeypatch.setattr(process, "table", lambda: {42: process.Process(1, "after it")})
     monkeypatch.setattr("builtins.input", lambda *_: "y")
     opened = []
     monkeypatch.setattr(restore, "open_windows", opened.append)
@@ -220,13 +250,22 @@ def test_restore_reopens_sessions_left_over_from_a_crash(tmp_path, monkeypatch):
     assert [[k for k, _ in w] for w in opened[0]] == [["a"]]
 
 
-def test_restore_says_nothing_to_restore_when_a_tab_moved_on(tmp_path, monkeypatch, capsys):
+def test_confirm_strips_escapes_from_folder_names(monkeypatch, capsys):
+    monkeypatch.setattr("builtins.input", lambda *_: "n")
+    restore.confirm([("a", entry("/p/evil\x1b[2J", 1.0))])
+    assert "\x1b" not in capsys.readouterr().out
+
+
+def test_restore_points_to_pick_when_a_claude_moved_on(tmp_path, monkeypatch, capsys):
     monkeypatch.setenv("CORRAL_STATE_DIR", str(tmp_path / "state"))
-    restore.save({"old": entry("/p", 90.0, tab="T"), "now": entry("/p", 100.0, tab="T")})
+    now = restore.time.time()
+    restore.save(
+        {"old": entry("/p", now - 10, claude="1 t"), "now": entry("/p", now, claude="1 t")}
+    )
     store.write(mk("now"))
     monkeypatch.setattr("builtins.input", lambda *_: (_ for _ in ()).throw(AssertionError))
     assert restore.run() == 0
-    assert "Nothing to restore." in capsys.readouterr().out
+    assert "corral restore --pick" in capsys.readouterr().out
 
 
 def test_idle_sessions_count_as_open():

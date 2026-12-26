@@ -9,19 +9,22 @@
 
 ### Changed
 
-- `corral restore` reopens only the last session of each tab, so `/clear` or `/resume` just before
-  you quit no longer brings back the earlier one too. `--pick` still lists every session.
+- `corral restore` reopens only the last session of each claude, so `/clear` or `/resume` just
+  before you quit no longer brings back the earlier one too. `--pick` still lists every session.
 - Restored sessions reopen in the folder claude started in, not one it changed to later.
 - Restored sessions start 0.1 seconds apart instead of all at once.
 
 ### Fixed
 
 - A claude started by a tab's claude, such as `claude -p` in a script, no longer replaces that
-  tab's session or removes it from corral.
+  tab's session or removes it from corral, even if it outlives the script. Corral ignores other
+  claudes in a tab while the tab's own is running, including one you suspended with Ctrl-Z.
 - `corral restore` works straight after a crash, instead of taking the crashed sessions for
-  running ones.
-- A restore history corral can't read is kept as a copy instead of being overwritten, and saves
-  reach the disk before they replace the old file.
+  running ones. This needs a Claude Code that tells hooks its process id (`CLAUDE_PID`).
+- A claude that was killed while its tab stayed open no longer hides the sessions that stopped
+  together from `corral restore`.
+- A restore history with something corral can't read in it is copied before corral replaces it,
+  and an error reading or saving the file no longer stops the daemon.
 - A session whose turn ended with an API error shows as waiting instead of staying working.
 - Denying a permission prompt or pressing Esc makes the session idle straight away without
   iTerm's Claude Code integration too. Needs Claude Code 2.1.335 or later. Run `./install.sh`

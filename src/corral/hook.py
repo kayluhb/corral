@@ -35,14 +35,18 @@ def claude_from_env() -> Claude:
     return Claude(int(pid) if valid else None, os.environ.get("CLAUDE_PROJECT_DIR", ""))
 
 
-def is_nested(claude: Claude, owner: state.Session | None) -> bool:
-    """Whether the claude that owns the tab started this one, e.g. by running `claude -p`.
+def is_intruder(
+    pid: int, owner: state.Session | None, processes: dict[int, process.Process]
+) -> bool:
+    """Whether another claude, still running, owns the tab.
 
-    A nested claude inherits the tab's id, so its events look like the owner's.
+    A claude that the owner runs, e.g. `claude -p` in a script, inherits the tab's id, so its
+    events look like the owner's. It can outlive the script, so its parents don't always tell.
     """
-    if owner is None or owner.claude_pid is None or claude.pid in (None, owner.claude_pid):
+    if owner is None or owner.claude_pid == pid or not process.claude_runs(owner, processes):
         return False
-    return process.alive(owner.claude_pid) and process.is_ancestor(owner.claude_pid, claude.pid)
+    # Unless the recorded owner is itself nested in this one, which got recorded late.
+    return not process.is_ancestor(pid, owner.claude_pid, processes)
 
 
 def handle(event: dict, env_value: str | None, now: float, claude: Claude = UNKNOWN) -> None:
@@ -54,8 +58,14 @@ def handle(event: dict, env_value: str | None, now: float, claude: Claude = UNKN
     if target is None:
         return
     prev = store.read(iterm_id)
-    if is_nested(claude, prev):
-        return
+    started = prev.claude_started if prev else ""
+    known = prev is not None and prev.claude_pid == claude.pid
+    if claude.pid is not None and (not known or event["hook_event_name"] == "SessionStart"):
+        processes = process.table()  # slow, so not on every call
+        if is_intruder(claude.pid, prev, processes):
+            return
+        found = processes.get(claude.pid)
+        started = found.started if found else ""
     if target == state.DELETE:
         store.delete(iterm_id)
         return
@@ -63,6 +73,7 @@ def handle(event: dict, env_value: str | None, now: float, claude: Claude = UNKN
     session = replace(
         session,
         claude_pid=claude.pid or session.claude_pid,
+        claude_started=started,
         start_folder=claude.start_folder or session.start_folder,
     )
     if session != prev:

@@ -273,6 +273,39 @@ def test_tick_records_restore_history_without_forgetting_earlier_sessions():
     assert history["c"]["cwd"] == "/p/A"
 
 
+def test_tick_does_not_record_a_dead_claude_as_just_seen(monkeypatch):
+    from corral import process, restore
+
+    monkeypatch.setattr(process, "table", lambda: {10: process.Process(1, "t10")})
+    a, b = FakeSession("A"), FakeSession("B")
+    d = daemon.Daemon(FakeApp([a, b], current="A"))
+    store.write(Session("A", "alive", "/p/A", WORKING, 1.0, claude_pid=10, claude_started="t10"))
+    store.write(Session("B", "killed", "/p/B", WORKING, 1.0, claude_pid=20, claude_started="t20"))
+    tick(d)
+    assert set(restore.load()) == {"alive"}
+
+
+def test_daemon_leaves_a_history_file_it_cannot_read_and_tries_again(monkeypatch, capsys):
+    from corral import restore
+
+    restore.save({"old": {"cwd": "/p", "last_prompt": "", "order": 0, "last_seen": time.time()}})
+    read_bytes = restore.Path.read_bytes
+
+    def refuse(_):
+        raise PermissionError("not allowed")
+
+    monkeypatch.setattr(restore.Path, "read_bytes", refuse)
+    d = daemon.Daemon(FakeApp([FakeSession("A")], current="A"))
+    put("A", WORKING)
+    tick(d)
+    assert "not allowed" in capsys.readouterr().out
+    monkeypatch.setattr(restore.Path, "read_bytes", read_bytes)
+    assert set(restore.load()) == {"old"}
+    d.history_saved = 0.0
+    tick(d)
+    assert set(restore.load()) == {"old", "c"}
+
+
 def test_tick_records_each_sessions_window():
     from corral import restore
 
