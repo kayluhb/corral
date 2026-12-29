@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import itertools
+import json
 import os
 import shlex
 import subprocess
@@ -26,6 +27,9 @@ COLORS = {
     state.WAITING: iterm2.Color(230, 60, 60),
     state.DONE: iterm2.Color(80, 200, 120),
 }
+# The tab's colour from before corral painted it, as JSON. iTerm keeps it with the session, so it
+# outlives the daemon and goes away with the tab.
+OWN_COLOUR = "user.corralOwnColour"
 USE_OSC9 = True  # iTerm's own notification (tied to the tab); False falls back to osascript
 CURRENT_SESSION = iterm2.Reference("id")  # RPC arg bound to the invoking session
 # Interpolated by iTerm, so the rest of the title keeps following the session as usual.
@@ -36,6 +40,29 @@ def rgb(colour: iterm2.Color) -> tuple[int, int, int]:
     return round(colour.red), round(colour.green), round(colour.blue)
 
 
+ALERT_KEYS = {rgb(colour): key for key, colour in COLORS.items()}
+
+
+async def shown_colour(session: iterm2.Session) -> iterm2.Color | None:
+    """The colour the tab shows now; None if it has none."""
+    profile = await session.async_get_profile()
+    return profile.tab_color if profile.use_tab_color else None
+
+
+async def save_own_colour(session: iterm2.Session, colour: iterm2.Color | None) -> None:
+    value = json.dumps(colour.get_dict()) if colour else None
+    await session.async_set_variable(OWN_COLOUR, value)
+
+
+async def load_own_colour(session: iterm2.Session) -> iterm2.Color | None:
+    value = await session.async_get_variable(OWN_COLOUR)
+    if not value:
+        return None
+    colour = iterm2.Color()
+    colour.from_dict(json.loads(value))
+    return colour
+
+
 class Daemon:
     def __init__(self, app: iterm2.App) -> None:
         self.app = app
@@ -43,7 +70,7 @@ class Daemon:
         self.known: dict[str, str] = {}  # iterm_id -> last seen state
         self.iterm_status: dict[str, str] = {}  # iterm_id -> last status iTerm reported
         self.painted: dict[str, str | None] = {}  # iterm_id -> colour key applied
-        self.own_colours: dict[str, iterm2.Color | None] = {}  # iterm_id -> colour to restore
+        self.adopted = False  # whether alert colours from an earlier daemon were looked for
         self.titled: dict[str, str] = {}  # tab_id -> title applied ("" = iTerm's default)
         self.summary = state.summary([])
         self.sessions: list[state.Session] = []
@@ -81,6 +108,8 @@ class Daemon:
     async def _tick(self) -> None:
         self.settings = settings.load()  # small file; re-read so `corral settings` applies live
         self.active_id = self.current_session_id()
+        if not self.adopted:
+            await self.adopt_painted()
         sessions = self.live_sessions()
         now = time.time()
         for i, s in enumerate(sessions):
@@ -104,6 +133,20 @@ class Daemon:
             self.history = restore.record(self.history, self.sessions, now, self.window_of())
             restore.save(self.history)
             self.history_saved = now
+
+    async def adopt_painted(self) -> None:
+        """Track the tabs an earlier daemon left red or green, so they get their colour back."""
+        for iterm_id in self.tab_numbers():
+            session = self.app.get_session_by_id(iterm_id)
+            try:
+                colour = await shown_colour(session) if session else None
+            except Exception as exc:
+                print(f"corral: adopt {iterm_id}: {exc!r}")
+                continue
+            key = ALERT_KEYS.get(rgb(colour)) if colour else None
+            if key is not None:
+                self.painted[iterm_id] = key
+        self.adopted = True
 
     async def retitle(self, sessions: list[state.Session]) -> None:
         """Put ✋ at the front of a claude tab's title when it needs you.
@@ -190,15 +233,17 @@ class Daemon:
         if status not in state.PRIORITY:
             self.iterm_status.pop(s.iterm_id, None)
             return s
-        changed = self.iterm_status.get(s.iterm_id) != status
+        previous = self.iterm_status.get(s.iterm_id)
+        changed = previous != status
         self.iterm_status[s.iterm_id] = status
         # iTerm stays done until the next prompt; keep the idle corral set once you looked.
-        seen = status == state.DONE and s.state == state.IDLE
+        # No previous status means the daemon just started, so this done isn't news either.
+        seen = status == state.DONE and s.state == state.IDLE and previous in (None, state.DONE)
         # Heuristic: a hook that has left waiting is usually you answering, so it is newer
         # than an unchanged iTerm waiting. Exception: a parallel tool's PostToolUse in the
         # main agent (no agent_id) also leaves waiting; corral shows working until iTerm changes.
         answered = status == state.WAITING and s.state != state.WAITING
-        if s.state == status or ((seen or answered) and not changed):
+        if s.state == status or seen or (answered and not changed):
             return s
         s = replace(s, state=status, since=now, waiting_agent=None)  # iTerm names no agent
         store.write(s)
@@ -211,24 +256,19 @@ class Daemon:
         session = self.app.get_session_by_id(iterm_id)
         if session is None:
             self.painted.pop(iterm_id, None)
-            self.own_colours.pop(iterm_id, None)
             return
         if self.painted.get(iterm_id) is None:
-            self.own_colours[iterm_id] = await self.own_colour(session)
-        colour = self.own_colours.get(iterm_id) if key is None else COLORS[key]
+            shown = await shown_colour(session)
+            # An alert colour isn't the tab's own: a paint was cut short before it was recorded.
+            if shown is None or rgb(shown) not in ALERT_KEYS:
+                await save_own_colour(session, shown)
+        colour = await load_own_colour(session) if key is None else COLORS[key]
         profile = iterm2.LocalWriteOnlyProfile()
         profile.set_use_tab_color(colour is not None)
         if colour is not None:
             profile.set_tab_color(colour)
         await session.async_set_profile_properties(profile)
         self.painted[iterm_id] = key
-
-    async def own_colour(self, session: iterm2.Session) -> iterm2.Color | None:
-        """The tab's colour before corral paints it; None if it has none."""
-        profile = await session.async_get_profile()
-        colour = profile.tab_color if profile.use_tab_color else None
-        # An alert colour here was left by an earlier daemon, so it isn't the tab's own.
-        return None if colour is None or rgb(colour) in map(rgb, COLORS.values()) else colour
 
     async def notify(self, s: state.Session) -> None:
         text = state.attention_text(s)
@@ -358,7 +398,6 @@ class Daemon:
                     self.known.pop(session_id, None)
                     self.iterm_status.pop(session_id, None)
                     self.painted.pop(session_id, None)
-                    self.own_colours.pop(session_id, None)
                     future = self.terminations.get(session_id)
                     if future is not None and not future.done():
                         future.set_result(None)
