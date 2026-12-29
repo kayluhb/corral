@@ -24,14 +24,21 @@ class FakeSession:
         self.typed: list[str] = []  # async_send_text calls, in order
         self.on_type = None  # called after each async_send_text
         self.status = None  # iTerm's Claude Code integration status; None when it reports none
+        self.variables: dict[str, str | None] = {}  # user variables; iTerm keeps them per session
         self.screen = ["─" * 10, "❯\xa0", "─" * 10]  # claude's empty input box
 
     async def async_get_screen_contents(self):
         return FakeScreen(self.screen)
 
     async def async_get_variable(self, name):
-        assert name == "status"
-        return self.status
+        if name == "status":
+            return self.status
+        assert name.startswith("user.")
+        return self.variables.get(name)
+
+    async def async_set_variable(self, name, value):
+        assert name.startswith("user.")
+        self.variables[name] = value
 
     async def async_set_profile_properties(self, profile):
         if self.fail:
@@ -363,6 +370,47 @@ def test_alert_colour_left_by_an_earlier_daemon_is_not_restored():
     put("A", WORKING)
     tick(d)
     assert a.tab_color is None
+
+
+def test_tab_gets_its_own_colour_back_after_the_daemon_restarts():
+    a, b = FakeSession("A"), FakeSession("B")
+    a.tab_color = RUST
+    app = FakeApp([a, b], current="B")
+    put("A", DONE)
+    tick(daemon.Daemon(app))
+    restarted = daemon.Daemon(app)
+    tick(restarted)
+    assert a.tab_color == rgb(daemon.COLORS[DONE])
+    app.current = "A"
+    tick(restarted)
+    assert a.tab_color == RUST
+
+
+def test_restarted_daemon_restores_a_tab_that_no_longer_needs_you():
+    a, b, c = FakeSession("A"), FakeSession("B"), FakeSession("C")
+    a.tab_color = b.tab_color = RUST
+    app = FakeApp([a, b, c], current="C")
+    put("A", WAITING)
+    put("B", DONE)
+    tick(daemon.Daemon(app))
+    put("A", WORKING)
+    store.delete("B")  # claude exited while no daemon ran
+    tick(daemon.Daemon(app))
+    assert a.tab_color == RUST
+    assert b.tab_color == RUST
+
+
+def test_restarted_daemon_keeps_a_done_session_you_looked_at_idle():
+    a, b = FakeSession("A"), FakeSession("B")
+    a.tab_color = RUST
+    a.status = DONE
+    app = FakeApp([a, b], current="A")
+    put("A", DONE)
+    tick(daemon.Daemon(app))
+    app.current = "B"
+    tick(daemon.Daemon(app))
+    assert store.read("A").state == IDLE
+    assert a.tab_color == RUST
 
 
 def test_waiting_tab_is_red_and_done_tab_green():
