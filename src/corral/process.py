@@ -1,38 +1,51 @@
-"""Questions about running processes, by pid."""
+"""Which recorded claudes are still running."""
 
 from __future__ import annotations
 
-import os
+from collections.abc import Iterable
+
+from corral.state import Session
 
 
-def alive(pid: int) -> bool:
-    """Whether pid is a running process of yours."""
-    try:
-        os.kill(pid, 0)
-    except OSError:  # gone, or another user's, so not a claude of yours
-        return False
-    return True
+def start_times() -> dict[int, str]:
+    """pid -> when it started, for everything running. Raises OSError if ps fails.
 
-
-def is_ancestor(pid: int, of: int) -> bool:
-    """Whether pid started the process `of`, directly or through others."""
-    parents = _parents()
-    seen = {of}  # processes can come and go while ps runs, so don't trust it to be a tree
-    current = parents.get(of)
-    while current is not None and current not in seen:
-        if current == pid:
-            return True
-        seen.add(current)
-        current = parents.get(current)
-    return False
-
-
-def _parents() -> dict[int, int]:
-    """pid -> its parent's pid, for every process."""
+    The start time tells a process from a later one that got the same pid.
+    """
     import subprocess  # here, not at the top: the hook runs on every tool use
 
-    result = subprocess.run(
-        ["/bin/ps", "-axo", "pid=,ppid="], capture_output=True, text=True, check=True
-    )
-    rows = (line.split() for line in result.stdout.splitlines())
-    return {int(pid): int(parent) for pid, parent in rows}
+    try:
+        result = subprocess.run(
+            ["/bin/ps", "-axo", "pid=,lstart="],
+            capture_output=True,
+            text=True,
+            check=True,
+            env={"TZ": "UTC", "LC_ALL": "C"},  # so a start time always reads the same
+        )
+    except subprocess.CalledProcessError as exc:
+        raise OSError(f"ps failed: {exc.stderr.strip()}") from exc
+    rows = (line.split(maxsplit=1) for line in result.stdout.splitlines())
+    return {int(pid): started.strip() for pid, started in rows}
+
+
+def claude_runs(session: Session, started: dict[int, str]) -> bool:
+    """Whether the claude recorded for the session is among the processes in started."""
+    if session.claude_pid not in started:
+        return False
+    return session.claude_started in ("", started[session.claude_pid])
+
+
+def without_dead_claudes(sessions: Iterable[Session]) -> list[Session]:
+    """Leave out sessions whose claude died without saying so, as in a crash.
+
+    Keeps those with no recorded process: there is no way to tell.
+    """
+    sessions = list(sessions)
+    if all(session.claude_pid is None for session in sessions):
+        return sessions
+    started = start_times()
+    return [
+        session
+        for session in sessions
+        if session.claude_pid is None or claude_runs(session, started)
+    ]

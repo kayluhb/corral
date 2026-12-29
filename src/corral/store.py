@@ -29,7 +29,15 @@ def _path(iterm_id: str) -> Path:
 
 
 _FIELDS = {f.name for f in fields(Session)}
-_STR_FIELDS = ("iterm_id", "claude_session_id", "cwd", "state", "last_prompt", "start_folder")
+_STR_FIELDS = (
+    "iterm_id",
+    "claude_session_id",
+    "cwd",
+    "state",
+    "last_prompt",
+    "claude_started",
+    "start_folder",
+)
 
 
 def _well_typed(session: Session) -> bool:

@@ -32,7 +32,7 @@ SAVE_EVERY = 5.0  # daemon writes the history at most this often
 START_GAP = 0.1  # seconds between reopened sessions, so the claudes don't all start at once
 UNREADABLE_PREFIX = "history-unreadable-"
 KEEP_UNREADABLE = 3  # copies of history files corral couldn't read
-OPTIONAL_TEXTS = ("folder", "tab", "window")  # older corral versions left these out
+OPTIONAL_TEXTS = ("claude", "folder", "window")  # older corral versions left these out
 BACKSLASH = "\\"  # iTerm rewrites these in a tab's command
 
 
@@ -49,7 +49,7 @@ def record(
         history[s.claude_session_id] = {
             "cwd": s.cwd,
             "folder": s.start_folder or s.cwd,
-            "tab": s.iterm_id,
+            "claude": f"{s.claude_pid} {s.claude_started}" if s.claude_started else "",
             "last_prompt": s.last_prompt,
             "order": order,
             "window": windows.get(s.iterm_id, ""),
@@ -58,21 +58,21 @@ def record(
     return history
 
 
-def newest_per_tab(history: dict) -> dict:
-    """Only the last session of each tab: /clear and /resume leave earlier ones behind.
+def last_per_claude(history: dict) -> dict:
+    """Only the last session of each claude process: /clear and /resume leave earlier ones behind.
 
-    Entries saved before corral recorded tabs are all kept.
+    Entries without a recorded process are all kept.
     """
-    newest: dict[str, tuple[str, dict]] = {}
-    for claude_id, v in history.items():
-        key = v.get("tab") or claude_id
-        if key not in newest or v["last_seen"] > newest[key][1]["last_seen"]:
-            newest[key] = (claude_id, v)
-    return dict(newest.values())
+    last: dict[str, tuple[str, dict]] = {}
+    for claude_id, entry in history.items():
+        key = entry.get("claude") or claude_id
+        if key not in last or entry["last_seen"] >= last[key][1]["last_seen"]:
+            last[key] = (claude_id, entry)
+    return dict(last.values())
 
 
 def last_batch(history: dict, running: set[str]) -> list[tuple[str, dict]]:
-    stopped = [(k, v) for k, v in newest_per_tab(history).items() if k not in running]
+    stopped = [(k, v) for k, v in last_per_claude(history).items() if k not in running]
     if not stopped:
         return []
     newest = max(v["last_seen"] for _, v in stopped)
@@ -168,56 +168,68 @@ async def forget_command(tab: iterm2.Tab | None) -> None:
 
 
 def load() -> dict:
-    """The saved history. A file with anything unreadable in it is copied before it's replaced."""
-    path = history_path()
-    try:
-        data = json.loads(path.read_text(encoding="utf-8"))
-    except FileNotFoundError:
-        return {}
-    except (OSError, ValueError):
-        data = None
-    entries = data if isinstance(data, dict) else {}
-    history = {k: v for k, v in entries.items() if _valid_entry(v)}
-    if not isinstance(data, dict) or len(history) != len(data):
-        keep_unreadable(path)
-        if history:
-            save(history)
+    """The entries of the saved history that make sense. Raises OSError if it can't be read."""
+    return _read()[0]
+
+
+def load_to_update() -> dict:
+    """load, for a caller that will save over the file: keeps a copy if anything in it is lost.
+
+    Raises OSError if the file can't be read or copied; don't save over it then.
+    """
+    history, complete = _read()
+    if not complete:
+        _keep_unreadable()
     return history
 
 
-def _valid_entry(v: object) -> bool:
-    if not isinstance(v, dict):
+def _read() -> tuple[dict, bool]:
+    """The good entries, and whether that's everything in the file."""
+    try:
+        data = json.loads(history_path().read_bytes())
+    except FileNotFoundError:
+        return {}, True
+    except ValueError:
+        return {}, False
+    if not isinstance(data, dict):
+        return {}, False
+    history = {claude_id: entry for claude_id, entry in data.items() if _valid_entry(entry)}
+    return history, len(history) == len(data)
+
+
+def _valid_entry(entry: object) -> bool:
+    if not isinstance(entry, dict):
         return False
-    texts = (v.get("cwd"), v.get("last_prompt"), *(v.get(k, "") for k in OPTIONAL_TEXTS))
+    optional = (entry.get(field, "") for field in OPTIONAL_TEXTS)
+    texts = (entry.get("cwd"), entry.get("last_prompt"), *optional)
     if not all(isinstance(text, str) for text in texts):
         return False
-    numbers = (v.get("order"), v.get("last_seen"))
-    return all(type(n) in (int, float) and math.isfinite(n) for n in numbers)
+    numbers = (entry.get("order"), entry.get("last_seen"))
+    return all(type(number) in (int, float) and math.isfinite(number) for number in numbers)
 
 
-def keep_unreadable(path: Path) -> None:
-    """Move a history file aside, so the next save can't overwrite it. Keeps the newest few."""
+def _keep_unreadable() -> None:
+    path = history_path()
     kept = path.with_name(f"{UNREADABLE_PREFIX}{time.time_ns()}.json")
-    try:
-        os.replace(path, kept)
-    except OSError as exc:
-        print(f"corral: couldn't keep a copy of {path}: {exc}")
-        return
-    print(f"corral: couldn't read all of the restore history; kept the file as {kept}")
+    _write(kept, path.read_bytes())
+    print(f"corral: couldn't read all of the restore history; kept a copy as {kept}")
     copies = sorted(path.parent.glob(f"{UNREADABLE_PREFIX}*"))
     for old in copies[:-KEEP_UNREADABLE]:
         old.unlink(missing_ok=True)
 
 
 def save(history: dict) -> None:
-    path = history_path()
+    _write(history_path(), json.dumps(history).encode())
+
+
+def _write(path: Path, data: bytes) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     fd, tmp = tempfile.mkstemp(dir=path.parent, prefix=".tmp-")
     try:
-        with os.fdopen(fd, "w") as f:
-            json.dump(history, f)
-            f.flush()
-            os.fsync(f.fileno())  # or a power cut could leave the new name on an empty file
+        with os.fdopen(fd, "wb") as tmp_file:
+            tmp_file.write(data)
+            tmp_file.flush()
+            os.fsync(tmp_file.fileno())  # makes an empty file after a crash less likely
         os.replace(tmp, path)
     except BaseException:
         Path(tmp).unlink(missing_ok=True)
@@ -249,25 +261,22 @@ def choose(stopped: list[tuple[str, dict]], now: float) -> list[tuple[str, dict]
 
 def confirm(batch: list[tuple[str, dict]]) -> bool:
     print(f"Reopen {len(batch)} claude session{'s' * (len(batch) != 1)}?")
-    for _, v in batch:
-        print(f"  {state.project_name(v['cwd']):<24} {state.clean(v['last_prompt'], 80)}")
+    for _, entry in batch:
+        project = state.clean(state.project_name(entry["cwd"]), pick.LABEL_WIDTH)
+        print(f"  {project:<{pick.LABEL_WIDTH}} {state.clean(entry['last_prompt'], 80)}")
     return input("[y/N] ").strip().lower() == "y"
 
 
-def running_ids() -> set[str]:
-    """Claude ids that are running. A crash leaves state files behind, so check the process."""
-    return {
-        s.claude_session_id
-        for s in store.load_all()
-        if s.claude_pid is None or process.alive(s.claude_pid)
-    }
-
-
 def run(choose_from_history: bool = False) -> int:
-    running = running_ids()
-    history = load()
+    try:
+        live = process.without_dead_claudes(store.load_all())
+        history = load()
+    except OSError as exc:
+        print(f"corral: couldn't tell what to restore: {exc}")
+        return 1
+    running = {session.claude_session_id for session in live}
+    now = time.time()
     if choose_from_history:
-        now = time.time()
         stopped = stopped_newest_first(history, running, now)
         if not stopped:
             print("Nothing to restore.")
@@ -279,7 +288,9 @@ def run(choose_from_history: bool = False) -> int:
     else:
         chosen = last_batch(history, running)
         if not chosen:
-            print("Nothing to restore.")
+            older = stopped_newest_first(history, running, now)
+            hint = " `corral restore --pick` lists earlier sessions." if older else ""
+            print(f"Nothing to restore.{hint}")
             return 0
         if not confirm(chosen):
             return 0

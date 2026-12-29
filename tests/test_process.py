@@ -5,38 +5,60 @@ import sys
 import pytest
 
 from corral import process
+from corral.state import WORKING, Session
+
+STARTED = {1: "boot", 10: "t10"}
 
 
-@pytest.fixture
-def dead_pid():
+def mk(pid, started="t10"):
+    return Session("A", "c", "/p", WORKING, 1.0, claude_pid=pid, claude_started=started)
+
+
+def test_start_times_holds_what_runs_and_not_what_ended():
     child = subprocess.Popen([sys.executable, "-c", ""])
     child.wait()
-    return child.pid
+    started = process.start_times()
+    assert started[os.getpid()]
+    assert child.pid not in started
 
 
-def test_alive(dead_pid):
-    assert process.alive(os.getpid())
-    assert not process.alive(dead_pid)
+def test_start_time_does_not_depend_on_time_zone_or_language(monkeypatch):
+    before = process.start_times()[os.getpid()]
+    monkeypatch.setenv("TZ", "Asia/Tokyo")
+    monkeypatch.setenv("LC_ALL", "fr_FR.UTF-8")
+    assert process.start_times()[os.getpid()] == before
 
 
-def test_another_users_process_is_not_our_claude():
-    assert not process.alive(1)
+def test_start_times_raises_oserror_when_ps_fails(monkeypatch):
+    def fail(*_, **__):
+        raise subprocess.CalledProcessError(1, "ps", stderr="no luck\n")
+
+    monkeypatch.setattr(subprocess, "run", fail)
+    with pytest.raises(OSError, match="ps failed: no luck"):
+        process.start_times()
 
 
-def test_is_ancestor(dead_pid):
-    assert process.is_ancestor(os.getppid(), os.getpid())
-    assert not process.is_ancestor(os.getpid(), os.getppid())
-    assert not process.is_ancestor(os.getpid(), os.getpid())
-    assert not process.is_ancestor(os.getpid(), dead_pid)
+@pytest.mark.parametrize(
+    ("pid", "started", "expected"),
+    [
+        (10, "t10", True),
+        (10, "earlier", False),  # another process has the pid now
+        (10, "", True),  # start time not recorded
+        (99, "t10", False),
+        (None, "", False),
+    ],
+)
+def test_claude_runs(pid, started, expected):
+    assert process.claude_runs(mk(pid, started), STARTED) is expected
 
 
-def test_is_ancestor_through_a_shell():
-    code = (
-        "import os, subprocess, sys\n"
-        "from corral import process\n"
-        "print(process.is_ancestor(int(sys.argv[1]), os.getpid()))"
-    )
-    script = '"$0" -c "$1" "$2"; true'
-    argv = ["/bin/sh", "-c", script, sys.executable, code, str(os.getpid())]
-    r = subprocess.run(argv, capture_output=True, text=True, check=True)
-    assert r.stdout.strip() == "True"
+def test_without_dead_claudes_keeps_unknown_ones(monkeypatch):
+    monkeypatch.setattr(process, "start_times", lambda: STARTED)
+    running, dead, unknown = mk(10), mk(99), mk(None, "")
+    assert process.without_dead_claudes([running, dead, unknown]) == [running, unknown]
+
+
+def test_without_dead_claudes_skips_ps_when_no_process_is_recorded(monkeypatch):
+    monkeypatch.setattr(process, "start_times", lambda: pytest.fail("ran ps"))
+    assert process.without_dead_claudes([mk(None, "")]) == [mk(None, "")]
+    assert process.without_dead_claudes([]) == []

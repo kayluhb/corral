@@ -28,7 +28,7 @@ WAITING_NOTIFICATIONS = frozenset(
 LIFECYCLE_EVENTS = frozenset({"SessionStart", "Stop", "StopFailure", "Interrupt", "SessionEnd"})
 PROMPT_LIMIT = 80
 
-_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_CONTROL = re.compile(r"[\x00-\x1f\x7f-\x9f]")
 _SPACES = re.compile(r"\s+")
 _PLACEHOLDER = re.compile(r"\[(?:Image|Pasted text) #\d+[^\]]*\]")  # Claude Code paste markers
 
@@ -43,6 +43,7 @@ class Session:
     last_prompt: str = ""
     waiting_agent: str | None = None  # agent_id that raised the prompt; None is the main agent
     claude_pid: int | None = None  # None: Claude Code didn't say, or an older corral wrote this
+    claude_started: str = ""  # that process's start time, from process.start_times
     start_folder: str = ""  # where claude started; cwd follows it when it changes folder
 
 

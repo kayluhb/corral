@@ -112,7 +112,8 @@ Changes apply straight away. They're stored in `~/.config/corral/settings.json`,
 Run `corral` (or `corral restore`) to reopen the claude sessions that were running when iTerm
 last quit. It lists them and asks before opening anything. It opens one new window for each
 window they were in, with one tab per session in the old tab order, and runs
-`claude --resume <id>` in the folder that claude started in. It works after a crash too.
+`claude --resume <id>` in the folder that claude started in. It works after a crash too, if your Claude
+Code tells hooks its process id (`CLAUDE_PID`).
 
 Run `corral restore --pick` to choose from every claude session of the last week that isn't
 running now, newest first, in fzf. Tab selects several; Enter opens them without asking again.
@@ -120,11 +121,15 @@ running now, newest first, in fzf. Tab selects several; Enter opens them without
 The daemon keeps a history of claude sessions in `~/.local/state/corral/restore/history.json`
 and forgets entries after a week. "Last time" means the sessions that stopped within 30 seconds
 of the most recent one to stop. Quitting iTerm stops them all together. Tabs you closed earlier,
-one at a time, aren't included, and neither is anything still running. If a tab had several
-sessions, for example after `/clear`, only its last one counts; `--pick` lists the others.
+one at a time, aren't included, and neither is anything still running. If one claude
+had several sessions, for example after `/clear`, only its last one counts; `--pick` lists the
+others.
 
-If corral can't read the history file, it keeps a copy next to it as `history-unreadable-*.json`
-(the newest three) and starts again with the entries it could read.
+If part of the history file makes no sense, corral keeps a copy next to it as `history-unreadable-*.json`
+(the newest three) and carries on with the entries it could read.
+
+While a tab's claude is running, corral ignores a `claude -p` in the same tab, such as one that a
+script runs. An interactive claude always counts as the tab's own.
 
 ## States
 
